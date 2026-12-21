@@ -31,7 +31,7 @@ flowmeet/
 
 ## 部署現況與下一步
 
-- `scripts/deploy_pages.js` 會以 `PAGES_DEPLOY_TOKEN` 和 `PAGES_REPOSITORY` 更新既有 Pages 子目錄。這次已由設定憑證成功發布。
+- `GIT_REPO_URL` 現在指向 `takowblu/flowmeet`；`PAGES_REPOSITORY` 指向 `takowblu/stt_meeting_dashboard`，保留 Pages host。`scripts/deploy_pages.js` 讀取這兩項設定和 `GIT_KEY`，也可由 `PAGES_DEPLOY_TOKEN` / `PAGES_REPOSITORY` 環境變數覆寫。這次已由設定憑證成功發布。
 - GitHub Actions 尚未啟用。GitHub 拒絕目前 PAT 推送 workflow，明確回報該 PAT 缺少 `workflow` scope；workflow 檔尚未提交到 repo，也沒有假裝自動部署已完成。
 - 啟用自動發布需提供具備 `workflow` scope 的 repo token，將其保存為 `flowmeet` repo 的 `PAGES_DEPLOY_TOKEN` Actions secret，再提交 Actions workflow。token 不應寫入 repo。
 

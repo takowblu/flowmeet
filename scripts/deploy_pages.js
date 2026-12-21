@@ -11,6 +11,20 @@ const BRANCH = "gh-pages";
 const API_ROOT = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 
+function readEnv() {
+  const file = path.join(ROOT, ".env");
+  if (!fs.existsSync(file)) return {};
+  const values = {};
+  for (const raw of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const match = raw.trim().match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) value = value.slice(1, -1);
+    values[match[1]] = value;
+  }
+  return values;
+}
+
 function listFiles(directory, relative = "") {
   return fs.readdirSync(path.join(directory, relative), { withFileTypes: true }).flatMap((entry) => {
     const child = path.posix.join(relative, entry.name);
@@ -22,8 +36,16 @@ function listFiles(directory, relative = "") {
 }
 
 async function deploy() {
-  const token = process.env.PAGES_DEPLOY_TOKEN;
-  const slug = process.env.PAGES_REPOSITORY;
+  const env = readEnv();
+  const token = process.env.PAGES_DEPLOY_TOKEN || env.PAGES_DEPLOY_TOKEN || process.env.GIT_KEY || env.GIT_KEY;
+  const remote = process.env.GIT_REPO_URL || env.GIT_REPO_URL;
+  let defaultSlug = "";
+  if (remote) {
+    const parsed = new URL(remote);
+    if (parsed.hostname.toLowerCase() !== "github.com") throw new Error("GIT_REPO_URL must point to github.com.");
+    defaultSlug = parsed.pathname.replace(/^\/+/, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+  }
+  const slug = process.env.PAGES_REPOSITORY || env.PAGES_REPOSITORY || defaultSlug;
   if (!token) throw new Error("PAGES_DEPLOY_TOKEN is not configured.");
   if (!slug || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(slug)) throw new Error("PAGES_REPOSITORY must be owner/repository.");
   const headers = {
