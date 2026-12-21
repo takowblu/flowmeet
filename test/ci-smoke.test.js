@@ -120,6 +120,27 @@ test('commits uploaded recording chunks into one playable and retry-safe recordi
   assert.equal(detail.meeting.audioRecovery.chunks, 0);
 });
 
+test('handles concurrent retries of the same chunk commit idempotently', async () => {
+  const meetingId = 'meet_weekly';
+  const recordingId = 'issue-one-concurrent-recording';
+  const chunkResponse = await fetch(`${baseUrl}/api/meetings/${meetingId}/audio-chunks`, {
+    method: 'POST',
+    headers: { 'content-type': 'audio/webm', 'x-audio-chunk-index': '0' },
+    body: Buffer.from('concurrent-audio-chunk'),
+  });
+  assert.equal(chunkResponse.status, 201);
+  const commit = () => fetch(`${baseUrl}/api/meetings/${meetingId}/audio-chunks/commit`, {
+    method: 'POST',
+    headers: { 'x-recording-id': recordingId, 'x-recording-duration-ms': '1000' },
+  });
+
+  const responses = await Promise.all([commit(), commit()]);
+  assert.deepEqual(responses.map((response) => response.status), [201, 201]);
+  const details = await (await fetch(`${baseUrl}/api/meetings/${meetingId}`)).json();
+  assert.equal(details.meeting.recordings.filter((item) => item.id === recordingId).length, 1);
+  assert.equal(details.meeting.audioRecovery.chunks, 0);
+});
+
 test('returns a 413 response for an oversized audio request', async () => {
   const status = await new Promise((resolve, reject) => {
     const request = http.request(`${baseUrl}/api/meetings/meet_weekly/audio`, {

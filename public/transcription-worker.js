@@ -8,6 +8,7 @@ let traditionalizerPromise;
 const STREAM_WINDOW_MS = 12000;
 const STREAM_OVERLAP_MS = 3000;
 const STREAM_HOP_MS = 9000;
+const STREAM_ACK_TIMEOUT_MS = 15000;
 const liveSessions = new Map();
 let asrDbPromise;
 let asrProcessing = false;
@@ -78,11 +79,11 @@ async function restoreAsrSessions(meetingId = null) {
     const latest=items.reduce((a,b)=>Number(a.windowIndex)>Number(b.windowIndex)?a:b),pending=items.some((row)=>row.status!=='transcript_saved');
     let session = liveSessions.get(sessionId);
     if (!session&&pending) {
-      session = { sessionId,meetingId:latest.meetingId,recordingId:latest.recordingId,baseOffsetMs:Number(latest.baseOffsetMs)||0,audioBaseMs:Number(latest.endMs)||0,audioEndMs:Number(latest.endMs)||0,audio:new Float32Array(0),committedThroughMs:Number(latest.startMs)||0,nextWindowIndex:Number(latest.windowIndex)+1,persisting:Promise.resolve(),coverageGap:false,pumping:false,failed:false,closed:true };
+      session = { sessionId,meetingId:latest.meetingId,recordingId:latest.recordingId,baseOffsetMs:Number(latest.baseOffsetMs)||0,audioBaseMs:Number(latest.endMs)||0,audioEndMs:Number(latest.endMs)||0,audio:new Float32Array(0),committedThroughMs:Number(latest.startMs)||0,nextWindowIndex:Number(latest.windowIndex)+1,persisting:Promise.resolve(),coverageGap:false,pumping:false,failed:false,closed:true,queuedForPump:pending };
       liveSessions.set(sessionId,session);
-    } else if(session) session.nextWindowIndex=Math.max(session.nextWindowIndex,Number(latest.windowIndex)+1);
+    } else if(session) { session.nextWindowIndex=Math.max(session.nextWindowIndex,Number(latest.windowIndex)+1);if(pending)session.queuedForPump=true; }
   }
-  for (const session of liveSessions.values()) if (!meetingId || session.meetingId===meetingId) void pumpStreamQueue(session);
+  for (const session of liveSessions.values()) if ((!meetingId || session.meetingId===meetingId) && session.queuedForPump) void pumpStreamQueue(session);
 }
 
 async function persistAsrWindowUntilSaved(session, record) {
@@ -115,6 +116,7 @@ function enqueueStreamAudio(data) {
     const windowIndex = session.nextWindowIndex++;
     const windowId = `${session.sessionId}:${windowIndex}`;
     const record = { id: windowId, meetingId: session.meetingId, recordingId: session.recordingId, sessionId: session.sessionId, baseOffsetMs:session.baseOffsetMs, windowIndex, startMs, endMs: startMs + STREAM_WINDOW_MS, audio, byteLength: audio.byteLength, status: 'pending', updatedAt: new Date().toISOString() };
+    session.queuedForPump = true;
     session.persisting = session.persisting.catch(()=>{}).then(async () => { await persistAsrWindowUntilSaved(session,record); await postAsrQueueStatus(session); void pumpStreamQueue(session); });
     const hop = STREAM_HOP_MS * 16;
     session.audio = session.audio.slice(hop);
@@ -123,7 +125,9 @@ function enqueueStreamAudio(data) {
 }
 
 async function pumpStreamQueue(session) {
-  if (!session || session.pumping || session.failed || asrProcessing) return;
+  if (!session || session.pumping || session.failed) return;
+  if (asrProcessing) { session.queuedForPump = true; return; }
+  session.queuedForPump = false;
   asrProcessing = true;
   session.pumping = true;
   try {
@@ -132,6 +136,7 @@ async function pumpStreamQueue(session) {
       const windows = await asrWindowList(session.meetingId);
       const item = windows.find((row) => row.sessionId === session.sessionId && row.status !== 'transcript_saved');
       if (!item) {
+        session.queuedForPump = false;
         if(session.closed){self.postMessage({type:'stream-complete',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:session.recordingId,coverageGap:Boolean(session.coverageGap)});liveSessions.delete(session.sessionId);}
         break;
       }
@@ -139,7 +144,18 @@ async function pumpStreamQueue(session) {
       let segments;
       try { segments = await inferWindow(stored.audio, stored.startMs, stored.endMs, stored.baseOffsetMs??session.baseOffsetMs,stored.windowIndex); }
       catch (error) { stored.status='pending';stored.updatedAt=new Date().toISOString();await asrWindowPut(stored);session.failed=true;self.postMessage({type:'stream-error',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:session.recordingId,message:`辨識失敗，片段保留待重試：${error.message}`});setTimeout(()=>{session.failed=false;void pumpStreamQueue(session);},5000);break; }
-      await new Promise((resolve) => { session.ack = { windowId:item.id, resolve }; self.postMessage({ type:'stream-window-result',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:item.recordingId,windowId:item.id,processedThroughMs:item.endMs,segments,coverage:true }); });
+      await new Promise((resolve) => {
+        let settled=false;
+        const finish=()=>{if(settled)return;settled=true;clearTimeout(timeout);resolve();};
+        const timeout=setTimeout(()=>{
+          if(session.ack?.windowId!==item.id)return;
+          session.ack.success=false;
+          self.postMessage({type:'stream-error',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:item.recordingId,message:'逐字稿保存確認逾時；辨識片段已保留，稍後會重試。'});
+          session.ack.resolve();
+        },STREAM_ACK_TIMEOUT_MS);
+        session.ack = { windowId:item.id, resolve:finish };
+        self.postMessage({ type:'stream-window-result',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:item.recordingId,windowId:item.id,processedThroughMs:item.endMs,segments,coverage:true });
+      });
       const saved = session.ack?.success === true;
       stored.status = saved ? 'transcript_saved' : 'pending'; stored.updatedAt = new Date().toISOString(); if(saved)stored.audio=null; await asrWindowPut(stored);
       session.ack = null;
@@ -153,7 +169,7 @@ async function pumpStreamQueue(session) {
   } finally {
     session.pumping = false;
     asrProcessing = false;
-    for(const queued of liveSessions.values())if(!queued.failed){void pumpStreamQueue(queued);break;}
+    for(const queued of liveSessions.values())if(queued.queuedForPump&&!queued.failed){void pumpStreamQueue(queued);break;}
   }
 }
 
@@ -227,6 +243,7 @@ async function stopStreamSession(sessionId) {
   if(session.nextWindowIndex>0){const overlap=Math.min(audio.length,STREAM_OVERLAP_MS*16);audio=audio.slice(overlap);startMs+=overlap/16;}
   if (audio.length >= 4000) {
     const index = session.nextWindowIndex++, id = `${session.sessionId}:${index}`;
+    session.queuedForPump = true;
     session.persisting = session.persisting.catch(()=>{}).then(async()=>{await persistAsrWindowUntilSaved(session,{id,meetingId:session.meetingId,recordingId:session.recordingId,baseOffsetMs:session.baseOffsetMs,windowIndex:index,startMs,endMs:session.audioEndMs,audio,byteLength:audio.byteLength,status:'pending',updatedAt:new Date().toISOString()});await postAsrQueueStatus(session);});
   }
   session.closed=true;
@@ -321,6 +338,7 @@ self.onmessage = async ({ data }) => {
       coverageGap: Boolean(data.coverageGap),
       pumping: false,
       failed: false,
+      queuedForPump: false,
     };
     liveSessions.set(session.sessionId,session);
     void restoreAsrSessions(session.meetingId).catch((error)=>streamPost('stream-error',{sessionId:session.sessionId,meetingId:session.meetingId,message:`辨識佇列載入失敗：${error.message}`}));

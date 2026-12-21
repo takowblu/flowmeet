@@ -246,7 +246,16 @@ async function streamChunkFiles(rows, outputPath) {
     throw error;
   }
 }
-async function saveChunksAsRecording(meetingId, recordingId, offsetMs, durationMs) {
+const recordingCommitPromises = new Map();
+function saveChunksAsRecording(meetingId, recordingId, offsetMs, durationMs) {
+  const key = `${meetingId}:${recordingId}`;
+  const inProgress = recordingCommitPromises.get(key);
+  if (inProgress) return inProgress;
+  const work = saveChunksAsRecordingOnce(meetingId, recordingId, offsetMs, durationMs);
+  recordingCommitPromises.set(key, work);
+  return work.finally(() => { if (recordingCommitPromises.get(key) === work) recordingCommitPromises.delete(key); });
+}
+async function saveChunksAsRecordingOnce(meetingId, recordingId, offsetMs, durationMs) {
   const existing = db.prepare('SELECT * FROM meeting_recordings WHERE id=?').get(recordingId);
   if (existing) {
     if (existing.meeting_id !== meetingId) fail(409, 'Recording id is already in use.', 'recording_id_conflict');
