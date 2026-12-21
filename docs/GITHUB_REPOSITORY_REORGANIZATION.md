@@ -1,47 +1,42 @@
-# 會流 GitHub Repo 整理規劃
+# 會流 GitHub Repo 整理紀錄
 
-## 目前盤點
+## Repo 邊界
 
-- 目前產品工作目錄 `會議記錄網站1217` 沒有 `.git`，內容沒有可延續的 Git commit history。
-- `.env` 指向 `takowblu/stt_meeting_dashboard`。該 repo 的 `main` 是另一個「智慧會議即時看板與待確認追蹤系統」產品，不是目前這份「會流」專案。
-- 相鄰的 `會議記錄網站1212` clone 正位於 issue 開發分支，存在大量未提交修改、未追蹤驗證資料和重複命名檔案。不能將它當成乾淨的發布來源，也不能在這份工作樹上做整理提交。
-- 目前 Pages 發布腳本把 `public/` 複製到既有 repo 的 `gh-pages/meetroom/`，並產生 `current.html` 及多個歷史 release/alias HTML。這讓一個 repo 同時承載不同產品原始碼和發布入口。
-- GitHub API 只讀查詢受到目前網路環境阻擋，因此尚未確認線上 `gh-pages` 的完整檔案清單、分支頭和 Pages 設定回應。
+- 建立專用來源 repo：<https://github.com/takowblu/flowmeet>。
+- `flowmeet/main` 是「會流」唯一原始碼主線；初始 commit 為 `060b12a`。
+- 保留既有 Pages 網址 `https://takowblu.github.io/stt_meeting_dashboard/meetroom/current.html`，避免換 origin 後令使用者無法讀取原瀏覽器的 IndexedDB 資料。
+- `stt_meeting_dashboard` 的 `main` 保持原狀；那個 repo 是另一個產品，旁邊的本機 clone 有大量未提交修改，本次沒有碰觸。
 
-## 建議目標
+## Pages 發布樹清理
 
-建立一個專用的 `flowmeet` GitHub repository，讓「會流」成為該 repo 唯一產品與唯一主線。保留 `stt_meeting_dashboard` 給其現有主線產品，避免把兩套產品塞進同一個 repo 或改寫另一個產品的 `main`。
+- 以 `flowmeet` 的 `public/` 更新既有 Pages repo 的 `gh-pages/meetroom/` 子目錄。
+- 穩定入口只保留 `index.html` 和 `current.html`；從目前發布樹移除舊 release 與別名 HTML。
+- Pages 根目錄及 `meetroom/` 以外內容保留不動。
+- 清理前 Pages commit 以 `flowmeet-legacy-pages-2026-12-21` tag 封存，tag 指向 `fbc163d9b02c94aa0530a4808b267bb5185be904`。舊 commit history 仍可追溯。
+- 本次發布 commit：`581afece590ebed03689dbed8c7866e6c8adff68`。
+
+## Repo 結構
 
 ```text
 flowmeet/
-├── public/                 # GitHub Pages 靜態服務
-├── server.js               # 選用的本機服務
+├── public/                 # Pages 靜態服務
+├── server.js               # 本機服務
 ├── db.js
-├── scripts/                # 本機檢查與建置工具
+├── scripts/deploy_pages.js # 保留 Pages 根目錄，只發布 /meetroom/
 ├── docs/
-├── .github/workflows/      # 從 main 發布 Pages
-├── .gitignore
 └── README.md
 ```
 
-`.env`、`data/`、本機資料庫、錄音、瀏覽器資料和測試輸出不納入 Git。GitHub Pages 只發布 `public/`。
+`.env`、`data/`、SQLite、錄音和本機資料已由 `.gitignore` 排除，沒有提交。
 
-## 舊版保留方式
+## 部署現況與下一步
 
-- 新 repo 的 `main` 只放目前維護的「會流」版本，不再放多份 `release-N.html`。
-- 建立專用 repo 時，以乾淨的初始提交和第一個穩定版本 tag 作為新的維護起點。
-- 舊的 release HTML 不放在新 repo 的目前目錄。既有發布 commit/history 留在舊 Pages repo 中，待確認遠端檔案清單後再建立可追溯的舊版 tag；不刪除舊 repo 歷史。
-- 舊網址 `/stt_meeting_dashboard/meetroom/current.html` 保留為轉址頁，導向新 Pages URL，避免使用者重新尋找入口。
+- `scripts/deploy_pages.js` 會以 `PAGES_DEPLOY_TOKEN` 和 `PAGES_REPOSITORY` 更新既有 Pages 子目錄。這次已由設定憑證成功發布。
+- GitHub Actions 尚未啟用。GitHub 拒絕目前 PAT 推送 workflow，明確回報該 PAT 缺少 `workflow` scope；workflow 檔尚未提交到 repo，也沒有假裝自動部署已完成。
+- 啟用自動發布需提供具備 `workflow` scope 的 repo token，將其保存為 `flowmeet` repo 的 `PAGES_DEPLOY_TOKEN` Actions secret，再提交 Actions workflow。token 不應寫入 repo。
 
-## 發布流程
+## 保護原則
 
-1. 將 `會議記錄網站1217` 的目前產品檔案整理成新 repo 的乾淨工作樹，不複製 `1212` 的未提交 STT 實驗資料。
-2. 在新 repo 設定 GitHub Actions：主線更新時發布 `public/` 到 GitHub Pages；使用 Pages 官方 artifact/deploy action，不在原始碼內保留長期 GitHub PAT。
-3. 新網址驗證可用後，將舊 repo 的穩定入口改成轉址頁；移除舊發布樹當前版本中的 release HTML，但保留舊 commit 歷史供追溯。
-4. 更新 README、服務提示詞下載網址和部署狀態說明，讓 repo、主線和正式服務 URL 指向一致。
-
-## 不在本次直接執行的事項
-
-- 不在 `會議記錄網站1212` 的髒工作樹切換分支、清除檔案、commit 或 push。
-- 不改寫 `stt_meeting_dashboard` 的 `main`；它目前承載另一個產品和 94 項未提交/未追蹤變更。
-- 不刪除歷史 release commit。只在完成遠端盤點、建立 tag 並確認新站可用後，移除舊 Pages 分支目前樹中的多餘 release 入口。
+- 不在 `stt_meeting_dashboard` 髒工作樹切分支、改寫或清理修改。
+- 不刪除 Pages 歷史 commit；只移除目前樹的舊入口，並以 tag 固定清理前狀態。
+- 不更換服務 origin，除非先設計與驗證使用者瀏覽器資料搬遷流程。
