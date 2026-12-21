@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f7f8f6" />
+    <meta name="description" content="讓每場會議的決策，自然成為專案下一步。" />
+    <title>會流｜專案工作台</title>
+    <link rel="stylesheet" href="./styles.css?v=20261220-23" />
+    <script src="./app.js?v=20261220-60" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要內容</a>
+    <div id="app" class="app-shell">
+      <aside class="sidebar" aria-label="主要導覽">
+        <a class="brand" href="#home" data-nav="home" aria-label="會流工作台首頁">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span class="brand-name">會流<span>Flowmeet</span></span>
+        </a>
+        <nav class="primary-nav">
+          <p class="nav-label">導覽</p>
+          <a class="nav-item is-active" href="#home" data-nav="home"><span class="nav-icon">⌂</span>總覽</a>
+          <a class="nav-item" href="#work" data-nav="work"><span class="nav-icon">◫</span>所有工作<span id="nav-task-count" class="nav-count">0</span></a>
+          <a class="nav-item" href="#meetings" data-nav="meetings"><span class="nav-icon">◷</span>會議記錄</a>
+          <p class="nav-label nav-label-project">專案</p>
+          <div id="sidebar-projects" class="sidebar-projects"></div>
+          <button class="nav-item nav-add-project" type="button" data-action="new-project"><span class="nav-icon plus-icon">＋</span>新增專案</button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="sidebar-help"><span class="help-orbit">✳</span><div class="sidebar-help-copy"><strong>讓會議有下一步</strong><small id="storage-note">決策與待辦都能回到原始脈絡</small><div id="backup-actions" hidden><button class="button button-primary button-small" type="button" data-action="export-backup">↓ 匯出全部備份</button><button class="button button-secondary button-small" type="button" data-action="import-backup">↑ 還原備份</button><a class="button button-secondary button-small" href="./AGENT_EXPORT_PROMPT.txt?v=3" download="會流-Agent匯出格式提示詞.txt">↧ 下載 Agent 提示詞</a></div></div></div>
+        </div>
+      </aside>
+      <div class="mobile-topbar">
+        <a class="brand" href="#home" data-nav="home"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span class="brand-name">會流</span></a>
+        <button class="icon-button" type="button" data-action="toggle-menu" aria-label="開啟導覽">☰</button>
+      </div>
+      <main id="main-content" class="main-content" tabindex="-1">
+        <div id="view" aria-live="polite" aria-busy="true">
+          <div class="loading-state"><span class="loading-spinner"></span><span>正在準備你的工作區…</span></div>
+        </div>
+      </main>
+      <div id="modal-root"></div>
+      <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+      <input id="backup-file" type="file" accept="application/json,.json" hidden />
+    </div>
+  </body>
+</html>
