@@ -7,11 +7,61 @@ let transcriber;
 let traditionalizerPromise;
 const STREAM_WINDOW_MS = 12000;
 const STREAM_OVERLAP_MS = 3000;
-const STREAM_HOP_MS = 5000;
-let liveSession = null;
+const STREAM_HOP_MS = 9000;
+const liveSessions = new Map();
+let asrDbPromise;
+let asrProcessing = false;
+
+function openAsrDb() {
+  if (asrDbPromise) return asrDbPromise;
+  asrDbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open('meetroom-recording-chunks-v1', 3);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains('recordingChunks')) { const chunks = db.createObjectStore('recordingChunks', { keyPath: 'id' }); chunks.createIndex('meetingId', 'meetingId', { unique: false }); }
+      if (!db.objectStoreNames.contains('asrWindows')) db.createObjectStore('asrWindows', { keyPath: 'id' });
+      const store=request.transaction.objectStore('asrWindows');
+      for(const name of ['sessionId','meetingId','status'])if(!store.indexNames.contains(name))store.createIndex(name,name,{unique:false});
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => { asrDbPromise = null; reject(request.error); };
+    request.onblocked = () => { asrDbPromise = null; reject(new Error('ASR queue database upgrade is blocked.')); };
+  });
+  return asrDbPromise;
+}
+async function asrWindowPut(window) {
+  const db = await openAsrDb();
+  await new Promise((resolve, reject) => { const tx = db.transaction('asrWindows', 'readwrite'); tx.objectStore('asrWindows').put(window); tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
+}
+async function asrWindowGet(id) {
+  const db = await openAsrDb();
+  return new Promise((resolve, reject) => { const request=db.transaction('asrWindows').objectStore('asrWindows').get(id);request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error); });
+}
+async function asrWindowList(meetingId = null) {
+  const db = await openAsrDb();
+  return new Promise((resolve, reject) => {
+    const rows=[],store=db.transaction('asrWindows').objectStore('asrWindows'),request=meetingId?store.index('meetingId').openCursor(IDBKeyRange.only(meetingId)):store.openCursor();
+    request.onsuccess=()=>{const cursor=request.result;if(!cursor){resolve(rows.sort((a,b)=>a.startMs-b.startMs));return;}const row=cursor.value;rows.push({id:row.id,meetingId:row.meetingId,sessionId:row.sessionId,recordingId:row.recordingId,windowIndex:row.windowIndex,baseOffsetMs:row.baseOffsetMs,startMs:row.startMs,endMs:row.endMs,status:row.status,updatedAt:row.updatedAt});cursor.continue();};
+    request.onerror=()=>reject(request.error);
+  });
+}
+async function asrQueueBytes() {
+  const db = await openAsrDb();
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const request = db.transaction('asrWindows').objectStore('asrWindows').openCursor();
+    request.onsuccess = () => { const cursor=request.result;if(!cursor){resolve(total);return;}if(cursor.value.status!=='transcript_saved')total+=Number(cursor.value.byteLength)||0;cursor.continue(); };
+    request.onerror = () => reject(request.error);
+  });
+}
+async function postAsrQueueStatus(session) {
+  try { self.postMessage({type:'stream-queue-status',sessionId:session.sessionId,meetingId:session.meetingId,unprocessedBytes:await asrQueueBytes()}); }
+  catch (error) { self.postMessage({type:'stream-storage-warning',sessionId:session.sessionId,meetingId:session.meetingId,message:`無法讀取辨識佇列狀態，音訊仍保留：${error?.message||'IndexedDB 讀取失敗'}`}); }
+}
 
 function streamPost(type, fields = {}) {
-  if (liveSession) self.postMessage({ type, sessionId: liveSession.sessionId, ...fields });
+  const sessionId = fields.sessionId;
+  if (sessionId) self.postMessage({ type, ...fields });
 }
 
 function appendFloat32(left, right) {
@@ -20,53 +70,109 @@ function appendFloat32(left, right) {
   return result;
 }
 
+async function restoreAsrSessions(meetingId = null) {
+  const rows = await asrWindowList(meetingId);
+  const grouped=new Map();
+  for(const row of rows){const items=grouped.get(row.sessionId)||[];items.push(row);grouped.set(row.sessionId,items);}
+  for (const [sessionId,items] of grouped) {
+    const latest=items.reduce((a,b)=>Number(a.windowIndex)>Number(b.windowIndex)?a:b),pending=items.some((row)=>row.status!=='transcript_saved');
+    let session = liveSessions.get(sessionId);
+    if (!session&&pending) {
+      session = { sessionId,meetingId:latest.meetingId,recordingId:latest.recordingId,baseOffsetMs:Number(latest.baseOffsetMs)||0,audioBaseMs:Number(latest.endMs)||0,audioEndMs:Number(latest.endMs)||0,audio:new Float32Array(0),committedThroughMs:Number(latest.startMs)||0,nextWindowIndex:Number(latest.windowIndex)+1,persisting:Promise.resolve(),coverageGap:false,pumping:false,failed:false,closed:true };
+      liveSessions.set(sessionId,session);
+    } else if(session) session.nextWindowIndex=Math.max(session.nextWindowIndex,Number(latest.windowIndex)+1);
+  }
+  for (const session of liveSessions.values()) if (!meetingId || session.meetingId===meetingId) void pumpStreamQueue(session);
+}
+
+async function persistAsrWindowUntilSaved(session, record) {
+  let delayMs=1000,reported=false;
+  while (true) {
+    try {
+      await asrWindowPut(record);
+      if (reported) self.postMessage({type:'stream-storage-recovered',sessionId:session.sessionId,meetingId:session.meetingId});
+      return;
+    } catch (error) {
+      reported=true;
+      self.postMessage({type:'stream-storage-warning',sessionId:session.sessionId,meetingId:session.meetingId,message:`辨識音訊暫存失敗，片段會保留並持續重試：${error?.message||'IndexedDB 寫入失敗'}`});
+      await new Promise((resolve)=>setTimeout(resolve,delayMs));
+      delayMs=Math.min(delayMs*2,15000);
+    }
+  }
+}
+
 function enqueueStreamAudio(data) {
-  if (!liveSession || data.sessionId !== liveSession.sessionId || liveSession.failed) return;
+  const liveSession = liveSessions.get(data.sessionId);
+  if (!liveSession || liveSession.failed || liveSession.closed) return;
   const samples = data.samples instanceof Float32Array ? data.samples : new Float32Array(data.samples);
   if (!samples.length) return;
   const session = liveSession;
   session.audio = appendFloat32(session.audio, samples);
   session.audioEndMs = Number(data.elapsedMs) || session.audioBaseMs + session.audio.length * 1000 / 16000;
-  if (session.audio.length > STREAM_WINDOW_MS * 16) {
-    const dropSamples = session.audio.length - STREAM_WINDOW_MS * 16;
-    session.audio = session.audio.slice(dropSamples);
-    session.audioBaseMs += dropSamples / 16;
-    if (session.audioBaseMs > session.committedThroughMs + STREAM_OVERLAP_MS) session.coverageGap = true;
+  while (session.audio.length >= STREAM_WINDOW_MS * 16) {
+    const audio = session.audio.slice(0, STREAM_WINDOW_MS * 16);
+    const startMs = session.audioBaseMs;
+    const windowIndex = session.nextWindowIndex++;
+    const windowId = `${session.sessionId}:${windowIndex}`;
+    const record = { id: windowId, meetingId: session.meetingId, recordingId: session.recordingId, sessionId: session.sessionId, baseOffsetMs:session.baseOffsetMs, windowIndex, startMs, endMs: startMs + STREAM_WINDOW_MS, audio, byteLength: audio.byteLength, status: 'pending', updatedAt: new Date().toISOString() };
+    session.persisting = session.persisting.catch(()=>{}).then(async () => { await persistAsrWindowUntilSaved(session,record); await postAsrQueueStatus(session); void pumpStreamQueue(session); });
+    const hop = STREAM_HOP_MS * 16;
+    session.audio = session.audio.slice(hop);
+    session.audioBaseMs += STREAM_HOP_MS;
   }
-  if (session.audioEndMs - session.lastInferenceEndMs >= STREAM_HOP_MS) void pumpStreamQueue();
 }
 
-async function pumpStreamQueue() {
-  const session = liveSession;
-  if (!session || session.pumping || session.failed) return;
+async function pumpStreamQueue(session) {
+  if (!session || session.pumping || session.failed || asrProcessing) return;
+  asrProcessing = true;
   session.pumping = true;
   try {
-    while (liveSession === session && !session.failed) {
-      const observedThroughMs = session.audioEndMs;
-      if (observedThroughMs - session.lastInferenceEndMs < STREAM_HOP_MS || session.audio.length < 16000 * 3) break;
-      const audio = session.audio.slice();
-      const windowStartMs = session.audioBaseMs;
-      session.lastInferenceEndMs = observedThroughMs;
-      streamPost('stream-progress', { observedThroughMs });
-      await inferStreamWindow(session, audio, windowStartMs, observedThroughMs, false);
+    while (!session.failed) {
+      await session.persisting;
+      const windows = await asrWindowList(session.meetingId);
+      const item = windows.find((row) => row.sessionId === session.sessionId && row.status !== 'transcript_saved');
+      if (!item) {
+        if(session.closed){self.postMessage({type:'stream-complete',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:session.recordingId,coverageGap:Boolean(session.coverageGap)});liveSessions.delete(session.sessionId);}
+        break;
+      }
+      const stored=await asrWindowGet(item.id);if(!stored)continue;stored.status='processing';stored.updatedAt=new Date().toISOString();await asrWindowPut(stored);
+      let segments;
+      try { segments = await inferWindow(stored.audio, stored.startMs, stored.endMs, stored.baseOffsetMs??session.baseOffsetMs,stored.windowIndex); }
+      catch (error) { stored.status='pending';stored.updatedAt=new Date().toISOString();await asrWindowPut(stored);session.failed=true;self.postMessage({type:'stream-error',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:session.recordingId,message:`辨識失敗，片段保留待重試：${error.message}`});setTimeout(()=>{session.failed=false;void pumpStreamQueue(session);},5000);break; }
+      await new Promise((resolve) => { session.ack = { windowId:item.id, resolve }; self.postMessage({ type:'stream-window-result',sessionId:session.sessionId,meetingId:session.meetingId,recordingId:item.recordingId,windowId:item.id,processedThroughMs:item.endMs,segments,coverage:true }); });
+      const saved = session.ack?.success === true;
+      stored.status = saved ? 'transcript_saved' : 'pending'; stored.updatedAt = new Date().toISOString(); if(saved)stored.audio=null; await asrWindowPut(stored);
+      session.ack = null;
+      await postAsrQueueStatus(session);
+      if (!saved) { session.failed=true;setTimeout(()=>{session.failed=false;void pumpStreamQueue(session);},1000);break; }
     }
   } catch (error) {
-    if (liveSession === session) {
-      session.failed = true;
-      streamPost('stream-error', { message: `即時辨識暫停：${error?.message || '模型推論失敗'}。錄音不受影響；會後仍可重新產生逐字稿。` });
-    }
+    session.failed = true;
+    streamPost('stream-error', {sessionId:session.sessionId,meetingId:session.meetingId,recordingId:session.recordingId,message:`辨識失敗，片段保留待重試：${error?.message || '模型推論失敗'}`});
+    setTimeout(()=>{session.failed=false;void pumpStreamQueue(session);},5000);
   } finally {
     session.pumping = false;
-    // Audio may arrive between the loop's final check and this flag reset.
-    // Recheck so that edge timing cannot leave the stream idle until the next hop.
-    if (liveSession === session && !session.failed && session.audioEndMs - session.lastInferenceEndMs >= STREAM_HOP_MS) {
-      void pumpStreamQueue();
-    }
+    asrProcessing = false;
+    for(const queued of liveSessions.values())if(!queued.failed){void pumpStreamQueue(queued);break;}
   }
+}
+
+async function inferWindow(audio, windowStartMs, observedThroughMs, baseOffsetMs,windowIndex) {
+  const signal = inspectSpeechSignal(audio, 16000);
+  if (!signal.speechLike) return [];
+  const model = await getTranscriber();
+  const output = await model(audio, { sampling_rate:16000, language:'chinese', task:'transcribe', return_timestamps:true, chunk_length_s:30, stride_length_s:5 });
+  const traditionalize = await getTraditionalizer();
+  return (output.chunks||[]).flatMap((chunk) => {
+    const text = String(chunk.text||'').trim(), start = Array.isArray(chunk.timestamp) ? Number(chunk.timestamp[0]) : NaN;
+    if (!text || !Number.isFinite(start)) return [];
+    if(windowIndex>0&&start*1000<STREAM_OVERLAP_MS)return [];
+    return [{timestampMs:Math.max(baseOffsetMs,Math.round(windowStartMs+start*1000)),speaker:'未標記',text:traditionalize?traditionalize(text):text}];
+  });
 }
 
 async function inferStreamWindow(session, audio, windowStartMs, observedThroughMs, flush) {
-  if (liveSession !== session || session.failed) return;
+  if (liveSessions.get(session.sessionId) !== session || session.failed) return;
   const signal = inspectSpeechSignal(audio, 16000);
   if (!signal.speechLike) {
     streamPost('stream-partial', { text: '', observedThroughMs, lagMs: Math.max(0, session.audioEndMs - observedThroughMs) });
@@ -77,7 +183,7 @@ async function inferStreamWindow(session, audio, windowStartMs, observedThroughM
     sampling_rate: 16000, language: 'chinese', task: 'transcribe', return_timestamps: true,
     chunk_length_s: 30, stride_length_s: 5,
   });
-  if (liveSession !== session) return;
+  if (liveSessions.get(session.sessionId) !== session) return;
   const traditionalize = await getTraditionalizer();
   const rawText = String(output.text || (output.chunks || []).map((chunk) => chunk.text || '').join('')).trim();
   streamPost('stream-partial', {
@@ -115,18 +221,17 @@ async function inferStreamWindow(session, audio, windowStartMs, observedThroughM
 }
 
 async function stopStreamSession(sessionId) {
-  const session = liveSession;
+  const session = liveSessions.get(sessionId);
   if (!session || session.sessionId !== sessionId) return;
-  while (session.pumping) await new Promise((resolve) => setTimeout(resolve, 40));
-  if (!session.failed && session.audio.length >= 4000) {
-    try {
-      await inferStreamWindow(session, session.audio, session.audioBaseMs, session.audioEndMs, true);
-    } catch (error) {
-      streamPost('stream-error', { message: `即時逐字稿最後一段未能完成：${error?.message || '推論失敗'}；錄音已保留，可會後重試。` });
-    }
+  let audio=session.audio,startMs=session.audioBaseMs;
+  if(session.nextWindowIndex>0){const overlap=Math.min(audio.length,STREAM_OVERLAP_MS*16);audio=audio.slice(overlap);startMs+=overlap/16;}
+  if (audio.length >= 4000) {
+    const index = session.nextWindowIndex++, id = `${session.sessionId}:${index}`;
+    session.persisting = session.persisting.catch(()=>{}).then(async()=>{await persistAsrWindowUntilSaved(session,{id,meetingId:session.meetingId,recordingId:session.recordingId,baseOffsetMs:session.baseOffsetMs,windowIndex:index,startMs,endMs:session.audioEndMs,audio,byteLength:audio.byteLength,status:'pending',updatedAt:new Date().toISOString()});await postAsrQueueStatus(session);});
   }
-  streamPost('stream-complete', { coverageGap: session.coverageGap });
-  liveSession = null;
+  session.closed=true;
+  try { await session.persisting; } catch {}
+  void pumpStreamQueue(session);
 }
 
 function inspectSpeechSignal(audio, sampleRate = 16000) {
@@ -202,30 +307,29 @@ async function getTranscriber() {
 
 self.onmessage = async ({ data }) => {
   if (data?.type === 'stream-start') {
-    if (liveSession) {
-      const oldId = liveSession.sessionId;
-      liveSession.failed = true;
-      liveSession = null;
-      self.postMessage({ type: 'stream-error', sessionId: oldId, message: '上一段即時辨識尚未結束；已切換到新的錄音辨識。' });
-    }
-    liveSession = {
+    const session = {
       sessionId: data.sessionId,
       meetingId: data.meetingId,
       recordingId: data.recordingId,
       baseOffsetMs: Math.max(0, Number(data.baseOffsetMs) || 0),
-      audioBaseMs: Math.max(0, Number(data.baseOffsetMs) || 0),
-      audioEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
+      audioBaseMs: Math.max(0, Number(data.resumeAtMs) || Number(data.baseOffsetMs) || 0),
+      audioEndMs: Math.max(0, Number(data.resumeAtMs) || Number(data.baseOffsetMs) || 0),
       audio: new Float32Array(0),
       committedThroughMs: Math.max(0, Number(data.baseOffsetMs) || 0),
-      lastInferenceEndMs: Math.max(0, Number(data.baseOffsetMs) || 0),
-      coverageGap: false,
+      nextWindowIndex: 0,
+      persisting: Promise.resolve(),
+      coverageGap: Boolean(data.coverageGap),
       pumping: false,
       failed: false,
     };
+    liveSessions.set(session.sessionId,session);
+    void restoreAsrSessions(session.meetingId).catch((error)=>streamPost('stream-error',{sessionId:session.sessionId,meetingId:session.meetingId,message:`辨識佇列載入失敗：${error.message}`}));
     return;
   }
+  if (data?.type === 'stream-resume') { try { await restoreAsrSessions(); } catch (error) { self.postMessage({type:'stream-recovery-error',message:`辨識佇列恢復失敗：${error.message}`}); } return; }
   if (data?.type === 'stream-audio') { enqueueStreamAudio(data); return; }
   if (data?.type === 'stream-stop') { await stopStreamSession(data.sessionId); return; }
+  if (data?.type === 'stream-window-ack') { const session=liveSessions.get(data.sessionId);if(session?.ack?.windowId===data.windowId){session.ack.success=Boolean(data.success);session.ack.resolve();}return; }
   if (data?.type !== 'transcribe') return;
   try {
     const signal = inspectSpeechSignal(data.audio, 16000);
