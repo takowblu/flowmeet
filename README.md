@@ -4,8 +4,11 @@
 
 ## 線上服務
 
-GitHub Pages 由 `main` 分支的 `.github/workflows/deploy-pages.yml` 發布 `public/`。主線更新後會自動發布，不需要在開發電腦保存 GitHub PAT。
+GitHub Pages：<https://takowblu.github.io/flowmeet/current.html>
 
+`node scripts/deploy_pages.js` 會將 `public/` 發布到此 repo 的 `gh-pages` 根目錄。部署設定讀取未提交的 `.env`；`GIT_REPO_URL` 和 `PAGES_REPOSITORY` 都指向 `takowblu/flowmeet`，`PAGES_PATH=/`。舊 repo 不再作為預設發布目標。
+
+GitHub Actions 尚未啟用：目前 PAT 缺少 GitHub 要求的 `workflow` scope。發布腳本可在本機執行，憑證不會提交到 repo。
 ## 本機執行
 
 需要 Node.js 22.5 或更新版本。執行 `node server.js`，再開啟 <http://127.0.0.1:4173>。本機 SQLite 和錄音放在 `data/`，不會提交到 Git。
