@@ -1,0 +1,12 @@
+{
+  "name": "flowmeet",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Flowmeet meeting notes and project workbench",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

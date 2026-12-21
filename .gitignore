@@ -1,0 +1,19 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
+data/*.log
+data/*.pid
+data/audio/
+.DS_Store
+
+# Local runtime and user data
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+*.pid

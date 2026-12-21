@@ -1,0 +1,511 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { db, dataDir, now } = require('./db');
+
+const ROOT = __dirname;
+const PUBLIC = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT || 4173);
+const JSON_LIMIT = 1024 * 1024;
+const AUDIO_LIMIT = 100 * 1024 * 1024;
+const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
+
+class HttpError extends Error {
+  constructor(status, message, code = 'request_error') { super(message); this.status = status; this.code = code; }
+}
+const fail = (status, message, code) => { throw new HttpError(status, message, code); };
+const id = () => randomUUID();
+const trim = (value, max = 500) => typeof value === 'string' ? value.trim().slice(0, max) : '';
+const optionalText = (value, max = 160) => trim(value, max) || null;
+const parseJSON = (value, fallback = []) => { try { return JSON.parse(value); } catch { return fallback; } };
+const boolString = (value) => value;
+
+function send(res, status, payload, headers = {}) {
+  const body = Buffer.from(JSON.stringify(payload));
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...headers,
+  });
+  res.end(body);
+}
+function success(res, payload, status = 200) { send(res, status, payload); }
+
+async function readBody(req, limit = JSON_LIMIT) {
+  const declared = Number(req.headers['content-length'] || 0);
+  if (declared > limit) fail(413, 'Request body is too large.', 'body_too_large');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) fail(413, 'Request body is too large.', 'body_too_large');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+async function readJSON(req) {
+  const raw = await readBody(req);
+  if (!raw.length) return {};
+  const contentType = String(req.headers['content-type'] || '');
+  if (!contentType.includes('application/json')) fail(415, 'Expected application/json.', 'unsupported_media_type');
+  try { return JSON.parse(raw.toString('utf8')); }
+  catch { fail(400, 'Request body is not valid JSON.', 'invalid_json'); }
+}
+function routeMatch(url, pattern) { return url.pathname.match(pattern); }
+function validDate(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00Z`)) || new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) !== value) {
+    fail(400, 'Date must use YYYY-MM-DD.', 'invalid_date');
+  }
+  return value;
+}
+function validTimestamp(value) {
+  const n = Number(value ?? 0);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 24 * 60 * 60 * 1000) fail(400, 'Timestamp is out of range.', 'invalid_timestamp');
+  return n;
+}
+function requireText(value, name, max = 500) {
+  const result = trim(value, max);
+  if (!result) fail(400, `${name} is required.`, 'missing_field');
+  return result;
+}
+function projectById(projectId) {
+  const row = db.prepare(`SELECT p.*, (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id AND t.status!='done') AS open_tasks
+    FROM projects p WHERE p.id=?`).get(projectId);
+  if (!row) fail(404, 'Project not found.', 'not_found');
+  return row;
+}
+function checkedStoredFile(relativePath, allowedDir) {
+  const root = path.resolve(dataDir, allowedDir);
+  const file = path.resolve(dataDir, relativePath);
+  if (!file.startsWith(`${root}${path.sep}`)) fail(500, 'Stored media path is invalid; project deletion was cancelled.', 'storage_path_invalid');
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) fail(500, 'Stored media is not a regular file; project deletion was cancelled.', 'storage_path_invalid');
+  } catch (error) {
+    if (error.code === 'ENOENT') return file;
+    throw error;
+  }
+  return file;
+}
+function deleteProject(projectId) {
+  const meetings = db.prepare('SELECT id,audio_path FROM meetings WHERE project_id=?').all(projectId);
+  const files = [];
+  for (const meeting of meetings) {
+    if (meeting.audio_path) files.push(checkedStoredFile(meeting.audio_path, 'audio'));
+    for (const row of db.prepare('SELECT file_path FROM meeting_recordings WHERE meeting_id=?').all(meeting.id)) files.push(checkedStoredFile(row.file_path, 'audio'));
+    for (const row of db.prepare('SELECT file_path FROM recording_chunks WHERE meeting_id=?').all(meeting.id)) files.push(checkedStoredFile(row.file_path, 'audio-partials'));
+  }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  for (const file of new Set(files)) {
+    try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+}
+function meetingById(meetingId) {
+  const row = db.prepare('SELECT * FROM meetings WHERE id=?').get(meetingId);
+  if (!row) fail(404, 'Meeting not found.', 'not_found');
+  return row;
+}
+function mapProject(row) {
+  const openTasks = row.open_tasks ?? db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE project_id=? AND status!='done'").get(row.id).n;
+  const totalTasks = row.total_tasks ?? db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id=?').get(row.id).n;
+  return { id: row.id, name: row.name, description: row.description, status: row.status, openTasks, totalTasks, createdAt: row.created_at, updatedAt: row.updated_at };
+}
+function mapMeeting(row) {
+  const partial = db.prepare('SELECT COUNT(*) AS chunks,COALESCE(SUM(byte_length),0) AS bytes,MIN(content_type) AS content_type FROM recording_chunks WHERE meeting_id=?').get(row.id);
+  const recordings = db.prepare('SELECT * FROM meeting_recordings WHERE meeting_id=? ORDER BY offset_ms,id').all(row.id).map((item) => ({ id:item.id, url:`/api/recordings/${item.id}/audio`, type:item.content_type, bytes:item.byte_length, offsetMs:item.offset_ms, durationMs:item.duration_ms, createdAt:item.created_at }));
+  if (row.audio_path) recordings.unshift({ id:`legacy-${row.id}`, url:`/api/meetings/${row.id}/audio`, type:row.audio_type, bytes:row.audio_bytes, offsetMs:0, durationMs:0, createdAt:row.created_at });
+  return {
+    id: row.id, projectId: row.project_id, title: row.title, agenda: row.agenda,
+    participants: parseJSON(row.participants_json), status: row.status, startsAt: row.starts_at,
+    endsAt: row.ends_at, audio: row.audio_path ? { type: row.audio_type, bytes: row.audio_bytes, url: `/api/meetings/${row.id}/audio` } : null, recordings,
+    audioRecovery: { chunks: partial.chunks, bytes: partial.bytes, type: partial.content_type },
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+function mapSegment(row) {
+  return { id: row.id, meetingId: row.meeting_id, timestampMs: row.timestamp_ms, speaker: row.speaker, text: row.text, transcriptionSource: row.transcription_source || null, recordingId: row.recording_id || null, createdAt: row.created_at };
+}
+function mapCapture(row) {
+  return { id: row.id, meetingId: row.meeting_id, type: row.type, text: row.text, timestampMs: row.timestamp_ms, speaker: row.speaker, status: row.status, assignee: row.assignee, dueDate: row.due_date, taskId: row.task_id, createdAt: row.created_at, updatedAt: row.updated_at };
+}
+function mapTask(row) {
+  return { id: row.id, projectId: row.project_id, meetingId: row.meeting_id, sourceCaptureId: row.source_capture_id, sourceTimestampMs: row.source_timestamp_ms, title: row.title, description: row.description, assignee: row.assignee, dueDate: row.due_date, status: row.status, createdAt: row.created_at, updatedAt: row.updated_at };
+}
+function getCapture(captureId) {
+  const row = db.prepare('SELECT * FROM captures WHERE id=?').get(captureId);
+  if (!row) fail(404, 'Meeting item not found.', 'not_found');
+  return row;
+}
+function getTask(taskId) {
+  const row = db.prepare('SELECT * FROM tasks WHERE id=?').get(taskId);
+  if (!row) fail(404, 'Task not found.', 'not_found');
+  return row;
+}
+
+function bootstrap() {
+  const workspace = db.prepare('SELECT id,name,created_at FROM workspace LIMIT 1').get();
+  const projects = db.prepare(`SELECT p.*,
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id AND t.status!='done') AS open_tasks,
+      (SELECT COUNT(*) FROM tasks t WHERE t.project_id=p.id) AS total_tasks
+    FROM projects p ORDER BY CASE p.status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,p.updated_at DESC`).all().map(mapProject);
+  const meetings = db.prepare('SELECT * FROM meetings ORDER BY starts_at DESC').all().map(mapMeeting);
+  const tasks = db.prepare('SELECT * FROM tasks ORDER BY CASE status WHEN \'in_progress\' THEN 0 WHEN \'todo\' THEN 1 ELSE 2 END, due_date IS NULL, due_date, created_at DESC').all().map(mapTask);
+  const captures = db.prepare(`SELECT c.* FROM captures c JOIN meetings m ON m.id=c.meeting_id
+    ORDER BY CASE c.status WHEN 'pending' THEN 0 ELSE 1 END,m.starts_at DESC,c.timestamp_ms`).all().map(mapCapture);
+  return { workspace: { id: workspace.id, name: workspace.name, createdAt: workspace.created_at }, projects, meetings, tasks, captures };
+}
+
+function meetingDetail(meetingId) {
+  const meeting = mapMeeting(meetingById(meetingId));
+  meeting.segments = db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapSegment);
+  meeting.captures = db.prepare('SELECT * FROM captures WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapCapture);
+  return meeting;
+}
+function clearRecordingChunks(meetingId) {
+  const rows = db.prepare('SELECT file_path FROM recording_chunks WHERE meeting_id=?').all(meetingId);
+  db.prepare('DELETE FROM recording_chunks WHERE meeting_id=?').run(meetingId);
+  for (const row of rows) {
+    const file = path.resolve(dataDir, row.file_path);
+    if (file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) {
+      try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+  }
+}
+function recoverRecordingChunks(meetingId) {
+  const rows = db.prepare('SELECT * FROM recording_chunks WHERE meeting_id=? ORDER BY chunk_index').all(meetingId);
+  if (!rows.length) return null;
+  if (rows.some((row, index) => row.chunk_index !== index || row.content_type !== rows[0].content_type)) {
+    fail(409, 'Saved recording chunks are incomplete or inconsistent; they were preserved for recovery.', 'recording_chunks_inconsistent');
+  }
+  const chunks = rows.map((row) => {
+    const file = path.resolve(dataDir, row.file_path);
+    if (!file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) fail(500, 'Stored partial audio path is invalid.', 'storage_error');
+    let bytes;
+    try { bytes = fs.readFileSync(file); } catch (error) {
+      if (error.code === 'ENOENT') fail(409, 'A saved recording chunk is missing; remaining chunks were preserved.', 'recording_chunk_missing');
+      throw error;
+    }
+    if (bytes.length !== row.byte_length) fail(409, 'A saved recording chunk is incomplete; chunks were preserved.', 'recording_chunk_incomplete');
+    return bytes;
+  });
+  const body = Buffer.concat(chunks);
+  const rawType = rows[0].content_type;
+  const offsetMs = Math.max(0,Number(rows[0].session_offset_ms)||0);
+  const lastTimestamp = rows.reduce((last,row)=>Math.max(last,Number(row.timestamp_ms)||0),offsetMs);
+  const durationMs = Math.max(0,lastTimestamp-offsetMs);
+  const extensions = { 'audio/webm':'webm', 'audio/ogg':'ogg', 'audio/mp4':'m4a', 'audio/mpeg':'mp3', 'audio/wav':'wav', 'audio/x-wav':'wav', 'application/octet-stream':'bin' };
+  const ext = extensions[rawType];
+  if (!ext) fail(415, 'Saved partial audio type is not supported.', 'unsupported_audio_type');
+  const recordingId=id(),filename = `${recordingId}.${ext}`;
+  const audioPath = path.join(dataDir, 'audio', filename);
+  const tempPath = `${audioPath}.tmp`;
+  fs.writeFileSync(tempPath, body, { flag: 'wx', mode: 0o600 });
+  fs.renameSync(tempPath, audioPath);
+  const stamp=now();
+  db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)')
+    .run(recordingId,meetingId,path.join('audio',filename),rawType,body.length,offsetMs,durationMs,stamp);
+  db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp,meetingId);
+  clearRecordingChunks(meetingId);
+  return { id:recordingId,url:`/api/recordings/${recordingId}/audio`,type:rawType,bytes:body.length };
+}
+
+function staticFile(req, res, pathname) {
+  const decoded = decodeURIComponent(pathname);
+  const requestPath = decoded === '/' ? '/index.html' : decoded;
+  const file = path.resolve(PUBLIC, `.${requestPath}`);
+  if (!file.startsWith(`${PUBLIC}${path.sep}`)) fail(403, 'Forbidden.', 'forbidden');
+  let stat;
+  try { stat = fs.statSync(file); } catch { return false; }
+  if (!stat.isFile()) return false;
+  const types = { '.html':'text/html; charset=utf-8', '.css':'text/css; charset=utf-8', '.js':'text/javascript; charset=utf-8', '.svg':'image/svg+xml', '.png':'image/png', '.ico':'image/x-icon', '.webmanifest':'application/manifest+json; charset=utf-8' };
+  res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', 'content-length': stat.size, 'cache-control': path.basename(file) === 'index.html' ? 'no-cache' : 'public, max-age=3600', 'x-content-type-options':'nosniff', 'referrer-policy':'strict-origin-when-cross-origin' });
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const method = req.method || 'GET';
+  const p = url.pathname;
+  if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
+
+  if (method === 'POST' && p === '/api/projects') {
+    const body = await readJSON(req);
+    const name = requireText(body.name, 'Project name', 120);
+    const description = trim(body.description, 1000);
+    const workspace = db.prepare('SELECT id FROM workspace LIMIT 1').get();
+    const stamp = now(), projectId = id();
+    db.prepare('INSERT INTO projects (id,workspace_id,name,description,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(projectId, workspace.id, name, description, 'active', stamp, stamp);
+    return success(res, { project: mapProject(projectById(projectId)) }, 201);
+  }
+  let match = routeMatch(url, /^\/api\/projects\/([^/]+)$/);
+  if (method === 'PATCH' && match) {
+    const projectId = decodeURIComponent(match[1]);
+    const old = projectById(projectId), body = await readJSON(req);
+    const name = body.name === undefined ? old.name : requireText(body.name, 'Project name', 120);
+    const description = body.description === undefined ? old.description : trim(body.description, 1000);
+    const status = body.status === undefined ? old.status : body.status;
+    if (!['active','paused','completed'].includes(status)) fail(400, 'Project status is invalid.', 'invalid_status');
+    db.prepare('UPDATE projects SET name=?,description=?,status=?,updated_at=? WHERE id=?').run(name, description, status, now(), projectId);
+    return success(res, { project: mapProject(projectById(projectId)) });
+  }
+  if (method === 'DELETE' && match) {
+    const projectId = decodeURIComponent(match[1]);
+    projectById(projectId);
+    deleteProject(projectId);
+    return success(res, { deleted: true, projectId });
+  }
+
+  if (method === 'POST' && p === '/api/meetings') {
+    const body = await readJSON(req);
+    projectById(requireText(body.projectId, 'Project', 100));
+    const title = requireText(body.title, 'Meeting title', 160);
+    const agenda = trim(body.agenda, 5000);
+    const participants = Array.isArray(body.participants) ? body.participants.map(x => trim(x, 80)).filter(Boolean).slice(0, 50) : [];
+    const stamp = now(), meetingId = id();
+    db.prepare('INSERT INTO meetings (id,project_id,title,agenda,participants_json,status,starts_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(meetingId, body.projectId, title, agenda, JSON.stringify(participants), 'scheduled', stamp, stamp, stamp);
+    return success(res, { meeting: mapMeeting(meetingById(meetingId)) }, 201);
+  }
+  if (method === 'POST' && p === '/api/tasks') {
+    const body = await readJSON(req);
+    projectById(requireText(body.projectId, 'Project', 100));
+    const title = requireText(body.title, 'Task title', 300);
+    const description = trim(body.description, 5000);
+    const assignee = optionalText(body.assignee, 120);
+    const dueDate = validDate(body.dueDate);
+    const taskId = id(), stamp = now();
+    db.prepare('INSERT INTO tasks (id,project_id,title,description,assignee,due_date,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(taskId, body.projectId, title, description, assignee, dueDate, 'todo', stamp, stamp);
+    return success(res, { task: mapTask(getTask(taskId)) }, 201);
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)$/);
+  if (method === 'GET' && match) return success(res, { meeting: meetingDetail(decodeURIComponent(match[1])) });
+  if (method === 'PATCH' && match) {
+    const meetingId = decodeURIComponent(match[1]), old = meetingById(meetingId), body = await readJSON(req);
+    const title = body.title === undefined ? old.title : requireText(body.title, 'Meeting title', 160);
+    const status = body.status === undefined ? old.status : body.status;
+    if (!['scheduled','live','review','completed'].includes(status)) fail(400, 'Meeting status is invalid.', 'invalid_status');
+    const endsAt = status === 'completed' ? (old.ends_at || now()) : status === 'live' ? null : old.ends_at;
+    db.prepare('UPDATE meetings SET title=?,status=?,ends_at=?,updated_at=? WHERE id=?').run(title, status, endsAt, now(), meetingId);
+    return success(res, { meeting: mapMeeting(meetingById(meetingId)) });
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/finish$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]);
+    const meeting = meetingById(meetingId);
+    recoverRecordingChunks(meetingId);
+    db.prepare("UPDATE meetings SET status='review',ends_at=?,updated_at=? WHERE id=?").run(now(), now(), meetingId);
+    return success(res, { meeting: mapMeeting(meetingById(meetingId)) });
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/segments$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId), body = await readJSON(req);
+    if (meeting.status === 'completed' && body.transcriptionSource !== 'local-whisper') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
+    const text = requireText(body.text, 'Transcript text', 20000);
+    const speaker = optionalText(body.speaker, 120) || '未標記';
+    const timestampMs = validTimestamp(body.timestampMs);
+    const transcriptionSource = body.transcriptionSource === 'local-whisper' ? 'local-whisper' : null;
+    const recordingId = transcriptionSource ? optionalText(body.recordingId, 120) : null;
+    const segmentId = id(), createdAt = now();
+    db.prepare('INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,?,?,?)').run(segmentId, meetingId, timestampMs, speaker, text, transcriptionSource, recordingId, createdAt);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
+    return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) }, 201);
+  }
+  match = routeMatch(url, /^\/api\/segments\/([^/]+)$/);
+  if (method === 'PATCH' && match) {
+    const segmentId = decodeURIComponent(match[1]), old = db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId);
+    if (!old) fail(404, 'Transcript segment not found.', 'not_found');
+    const body = await readJSON(req), text = requireText(body.text, 'Transcript text', 20000), speaker = optionalText(body.speaker, 120) || '未標記';
+    db.prepare('UPDATE transcript_segments SET text=?,speaker=? WHERE id=?').run(text, speaker, segmentId);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(now(), old.meeting_id);
+    return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) });
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/captures$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId), body = await readJSON(req);
+    if (meeting.status === 'completed') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
+    const type = body.type;
+    if (!['decision','action','risk'].includes(type)) fail(400, 'Item type must be decision, action, or risk.', 'invalid_type');
+    const text = requireText(body.text, 'Item text', 5000);
+    const speaker = optionalText(body.speaker, 120) || '未標記';
+    const timestampMs = validTimestamp(body.timestampMs), stamp = now(), captureId = id();
+    db.prepare('INSERT INTO captures (id,meeting_id,type,text,timestamp_ms,speaker,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)').run(captureId, meetingId, type, text, timestampMs, speaker, 'pending', stamp, stamp);
+    return success(res, { capture: mapCapture(getCapture(captureId)) }, 201);
+  }
+  match = routeMatch(url, /^\/api\/captures\/([^/]+)$/);
+  if (method === 'PATCH' && match) {
+    const captureId = decodeURIComponent(match[1]), old = getCapture(captureId), body = await readJSON(req);
+    const meeting = meetingById(old.meeting_id), parentProject = projectById(meeting.project_id);
+    if (parentProject.status === 'completed' || parentProject.status === 'archived') fail(409, 'Meeting items in archived projects cannot be changed.', 'project_archived');
+    const text = body.text === undefined ? old.text : requireText(body.text, 'Item text', 5000);
+    const assignee = body.assignee === undefined ? old.assignee : optionalText(body.assignee, 120);
+    const dueDate = body.dueDate === undefined ? old.due_date : validDate(body.dueDate);
+    const stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare('UPDATE captures SET text=?,assignee=?,due_date=?,updated_at=? WHERE id=?').run(text, assignee, dueDate, stamp, captureId);
+      if (old.task_id) db.prepare('UPDATE tasks SET title=?,assignee=?,due_date=?,updated_at=? WHERE id=?').run(text, assignee, dueDate, stamp, old.task_id);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return success(res, { capture: mapCapture(getCapture(captureId)) });
+  }
+  match = routeMatch(url, /^\/api\/captures\/([^/]+)\/(confirm|reject)$/);
+  if (method === 'POST' && match) {
+    const captureId = decodeURIComponent(match[1]), action = match[2], old = getCapture(captureId), body = await readJSON(req);
+    if (action === 'reject') {
+      if (old.status !== 'pending') fail(409, 'Only pending items can be rejected.', 'capture_not_pending');
+      db.prepare("UPDATE captures SET status='rejected',updated_at=? WHERE id=?").run(now(), captureId);
+      return success(res, { capture: mapCapture(getCapture(captureId)) });
+    }
+    if (old.status === 'confirmed') {
+      return success(res, { capture: mapCapture(old), task: old.task_id ? mapTask(getTask(old.task_id)) : null });
+    }
+    if (old.status !== 'pending') fail(409, 'Rejected items cannot be confirmed.', 'capture_not_pending');
+    const assignee = body.assignee === undefined ? old.assignee : optionalText(body.assignee, 120);
+    const dueDate = body.dueDate === undefined ? old.due_date : validDate(body.dueDate);
+    let createdTask = null;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (old.type === 'action') {
+        const meeting = meetingById(old.meeting_id), stamp = now(), taskId = id();
+        db.prepare('INSERT INTO tasks (id,project_id,meeting_id,source_capture_id,source_timestamp_ms,title,description,assignee,due_date,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(taskId, meeting.project_id, meeting.id, old.id, old.timestamp_ms, old.text, '', assignee, dueDate, 'todo', stamp, stamp);
+        db.prepare('UPDATE captures SET status=\'confirmed\',assignee=?,due_date=?,task_id=?,updated_at=? WHERE id=?').run(assignee, dueDate, taskId, stamp, captureId);
+        createdTask = mapTask(getTask(taskId));
+      } else {
+        db.prepare("UPDATE captures SET status='confirmed',assignee=?,due_date=?,updated_at=? WHERE id=?").run(assignee, dueDate, now(), captureId);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return success(res, { capture: mapCapture(getCapture(captureId)), task: createdTask });
+  }
+
+  match = routeMatch(url, /^\/api\/tasks\/([^/]+)$/);
+  if (method === 'PATCH' && match) {
+    const taskId = decodeURIComponent(match[1]), old = getTask(taskId), body = await readJSON(req);
+    const title = body.title === undefined ? old.title : requireText(body.title, 'Task title', 300);
+    const assignee = body.assignee === undefined ? old.assignee : optionalText(body.assignee, 120);
+    const dueDate = body.dueDate === undefined ? old.due_date : validDate(body.dueDate);
+    const status = body.status === undefined ? old.status : body.status;
+    if (!['todo','in_progress','done'].includes(status)) fail(400, 'Task status is invalid.', 'invalid_status');
+    db.prepare('UPDATE tasks SET title=?,assignee=?,due_date=?,status=?,updated_at=? WHERE id=?').run(title, assignee, dueDate, status, now(), taskId);
+    return success(res, { task: mapTask(getTask(taskId)) });
+  }
+
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/audio-chunks$/);
+  if (match && method === 'POST') {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
+    if (meeting.status === 'completed') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
+    const index = Number(req.headers['x-audio-chunk-index']);
+    if (!Number.isSafeInteger(index) || index < 0) fail(400, 'A non-negative audio chunk index is required.', 'invalid_chunk_index');
+    const rawType = String(req.headers['content-type'] || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const allowed = new Set(['audio/webm','audio/ogg','audio/mp4','audio/mpeg','audio/wav','audio/x-wav','application/octet-stream']);
+    if (!allowed.has(rawType)) fail(415, 'Audio content type is not supported.', 'unsupported_audio_type');
+    const body = await readBody(req, AUDIO_CHUNK_LIMIT);
+    if (!body.length) fail(400, 'Audio chunk is empty.', 'empty_audio');
+    const count = db.prepare('SELECT COUNT(*) AS n FROM recording_chunks WHERE meeting_id=?').get(meetingId).n;
+    if (index > count) fail(409, 'Audio chunks must be uploaded in order.', 'chunk_out_of_order');
+    const dir = path.join(dataDir, 'audio-partials');
+    const filename = `${meetingId}-${String(index).padStart(8,'0')}.part`;
+    const fullPath = path.join(dir, filename), tempPath = `${fullPath}.tmp`;
+    fs.writeFileSync(tempPath, body, { flag: 'w', mode: 0o600 });
+    fs.renameSync(tempPath, fullPath);
+    const relativePath = path.join('audio-partials', filename), stamp = now();
+    const sessionOffsetMs=Math.max(0,Number(req.headers['x-recording-offset-ms'])||0),timestampMs=Math.max(0,Number(req.headers['x-recording-timestamp-ms'])||0);
+    db.prepare(`INSERT INTO recording_chunks (meeting_id,chunk_index,file_path,byte_length,content_type,session_offset_ms,timestamp_ms,created_at)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(meeting_id,chunk_index) DO UPDATE SET file_path=excluded.file_path,byte_length=excluded.byte_length,content_type=excluded.content_type,session_offset_ms=excluded.session_offset_ms,timestamp_ms=excluded.timestamp_ms,created_at=excluded.created_at`)
+      .run(meetingId, index, relativePath, body.length, rawType, sessionOffsetMs, timestampMs, stamp);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, meetingId);
+    const totals = db.prepare('SELECT COUNT(*) AS chunks,COALESCE(SUM(byte_length),0) AS bytes FROM recording_chunks WHERE meeting_id=?').get(meetingId);
+    return success(res, { savedChunks: totals.chunks, savedBytes: totals.bytes }, 201);
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/audio$/);
+  if (match && method === 'POST') {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
+    if (meeting.status === 'completed') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
+    const body = await readBody(req, AUDIO_LIMIT);
+    if (!body.length) fail(400, 'Audio body is empty.', 'empty_audio');
+    const rawType = String(req.headers['content-type'] || 'audio/webm').split(';')[0].trim().toLowerCase();
+    const extensions = { 'audio/webm':'webm', 'audio/ogg':'ogg', 'audio/mp4':'m4a', 'audio/mpeg':'mp3', 'audio/wav':'wav', 'audio/x-wav':'wav', 'application/octet-stream':'bin' };
+    if (!extensions[rawType]) fail(415, 'Audio content type is not supported.', 'unsupported_audio_type');
+    const ext = extensions[rawType], requestedId=String(req.headers['x-recording-id']||''), recordingId=requestedId||id();
+    if(!/^[a-zA-Z0-9-]{1,100}$/.test(recordingId))fail(400,'Recording id is invalid.','invalid_recording_id');
+    const existing=db.prepare('SELECT * FROM meeting_recordings WHERE id=?').get(recordingId);
+    if(existing){if(existing.meeting_id!==meetingId)fail(409,'Recording id is already in use.','recording_id_conflict');clearRecordingChunks(meetingId);return success(res,{recording:{id:existing.id,url:`/api/recordings/${existing.id}/audio`,type:existing.content_type,bytes:existing.byte_length,offsetMs:existing.offset_ms,durationMs:existing.duration_ms,createdAt:existing.created_at}},200);}
+    const filename = `${recordingId}.${ext}`;
+    const audioDir = path.join(dataDir, 'audio');
+    fs.writeFileSync(path.join(audioDir, filename), body, { flag: 'wx', mode: 0o600 });
+    const relativePath = path.join('audio', filename);
+    const offsetMs = Math.max(0, Number(req.headers['x-recording-offset-ms']) || 0);
+    const durationMs = Math.max(0, Number(req.headers['x-recording-duration-ms']) || 0);
+    const stamp = now();
+    db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)').run(recordingId, meetingId, relativePath, rawType, body.length, offsetMs, durationMs, stamp);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, meetingId);
+    clearRecordingChunks(meetingId);
+    return success(res, { recording: { id:recordingId, url:`/api/recordings/${recordingId}/audio`, type:rawType, bytes:body.length, offsetMs, durationMs, createdAt:stamp } }, 201);
+  }
+  match = routeMatch(url, /^\/api\/recordings\/([^/]+)\/audio$/);
+  if (match && method === 'GET') {
+    const recording = db.prepare('SELECT * FROM meeting_recordings WHERE id=?').get(decodeURIComponent(match[1]));
+    if (!recording) fail(404, 'Saved recording is unavailable.', 'not_found');
+    const audioPath = path.resolve(dataDir, recording.file_path);
+    if (!audioPath.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`)) fail(500, 'Stored audio path is invalid.', 'storage_error');
+    let stat;
+    try { stat = fs.statSync(audioPath); } catch { fail(404, 'Saved recording is unavailable.', 'not_found'); }
+    res.writeHead(200, { 'content-type':recording.content_type, 'content-length':stat.size, 'cache-control':'private, no-store', 'x-content-type-options':'nosniff', 'content-disposition':'inline' });
+    fs.createReadStream(audioPath).pipe(res);
+    return;
+  }
+  if (match && method === 'GET') {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
+    if (!meeting.audio_path) fail(404, 'No saved recording for this meeting.', 'not_found');
+    const audioPath = path.resolve(dataDir, meeting.audio_path);
+    if (!audioPath.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`)) fail(500, 'Stored audio path is invalid.', 'storage_error');
+    let stat;
+    try { stat = fs.statSync(audioPath); } catch { fail(404, 'Saved recording is unavailable.', 'not_found'); }
+    res.writeHead(200, { 'content-type': meeting.audio_type || 'application/octet-stream', 'content-length': stat.size, 'cache-control': 'private, no-store', 'x-content-type-options':'nosniff', 'content-disposition': 'inline' });
+    fs.createReadStream(audioPath).pipe(res);
+    return;
+  }
+
+  if (p.startsWith('/api/')) return send(res, 404, { error: { code: 'not_found', message: 'API route not found.' } });
+  if (method === 'GET' && staticFile(req, res, p)) return;
+  return send(res, 404, { error: { code: 'not_found', message: 'Page not found.' } });
+}
+
+const server = http.createServer((req, res) => {
+  Promise.resolve(handle(req, res)).catch((error) => {
+    if (res.headersSent) { res.destroy(error); return; }
+    if (error instanceof HttpError) return send(res, error.status, { error: { code: error.code, message: error.message } });
+    console.error(`[api-error] ${req.method} ${req.url}:`, error);
+    return send(res, 500, { error: { code: 'internal_error', message: 'The request could not be completed.' } });
+  });
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
+});
+function shutdown() {
+  server.close(() => { db.close(); process.exit(0); });
+  setTimeout(() => process.exit(1), 5000).unref();
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
