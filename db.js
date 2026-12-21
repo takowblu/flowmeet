@@ -114,6 +114,15 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS tasks_project_status_idx ON tasks(project_id, status, due_date);
   CREATE INDEX IF NOT EXISTS tasks_meeting_idx ON tasks(meeting_id);
+
+  CREATE TABLE IF NOT EXISTS file_cleanup_queue (
+    file_path TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS pending_recordings (
+    file_path TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+  );
 `);
 
 const chunkColumns = new Set(db.prepare('PRAGMA table_info(recording_chunks)').all().map((column) => column.name));

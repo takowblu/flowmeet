@@ -7,7 +7,7 @@
   const loadTranscriptHeight = () => { try { const value=Number(localStorage.getItem('meetroom:transcript-height')); return Number.isFinite(value)&&value>=100&&value<=650?value:0; } catch { return 0; } };
   const loadAudioInputDevice = () => { try { return localStorage.getItem('meetroom:audio-input-device')||''; } catch { return ''; } };
   const loadAudioInputLabel = () => { try { return localStorage.getItem('meetroom:audio-input-label')||''; } catch { return ''; } };
-  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project: 'all', assignee: 'all', status: 'all', sortKey: 'dueDate', sortDirection: 'asc' } };
+  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), sourceUpload: Promise.resolve(), sourceUploadWarned: false, chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveSegmentCache: new Map(), asrStorageWarningShown: false, liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project:'all',assignee:'all',status:'all',sortKey:'dueDate',sortDirection:'asc' } };
 
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
   function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
@@ -178,6 +178,8 @@
   const pagesMode = location.hostname.endsWith('github.io');
   const browserAudioUrls = new Map();
   let idbPromise, recordingDbPromise, ignoreNextHashChange=false;
+  const PENDING_CHUNK_WARNING_BYTES = 200 * 1024 * 1024;
+  const RECORDING_AUDIO_BITS_PER_SECOND = 96_000;
   function openLocalDB() {
     if (idbPromise) return idbPromise;
     idbPromise = new Promise((resolve,reject)=>{
@@ -195,8 +197,8 @@
     const local=await openLocalDB();if(local.objectStoreNames.contains('recordingChunks'))return local;
     if(recordingDbPromise)return recordingDbPromise;
     recordingDbPromise=new Promise((resolve,reject)=>{
-      const request=indexedDB.open('meetroom-recording-chunks-v1',1);
-      request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('recordingChunks')){const store=db.createObjectStore('recordingChunks',{keyPath:'id'});store.createIndex('meetingId','meetingId',{unique:false});}};
+      const request=indexedDB.open('meetroom-recording-chunks-v1',3);
+      request.onupgradeneeded=()=>{const db=request.result;if(!db.objectStoreNames.contains('recordingChunks')){const store=db.createObjectStore('recordingChunks',{keyPath:'id'});store.createIndex('meetingId','meetingId',{unique:false});}const asr=db.objectStoreNames.contains('asrWindows')?request.transaction.objectStore('asrWindows'):db.createObjectStore('asrWindows',{keyPath:'id'});for(const name of ['sessionId','meetingId','status'])if(!asr.indexNames.contains(name))asr.createIndex(name,name,{unique:false});};
       request.onsuccess=()=>{const db=request.result;db.onversionchange=()=>db.close();resolve(db);};
       request.onerror=()=>{recordingDbPromise=null;reject(request.error||new Error('無法開啟錄音暫存資料庫。'));};
       request.onblocked=()=>{recordingDbPromise=null;reject(new Error('錄音暫存資料庫正在更新，請重新載入頁面。'));};
@@ -215,6 +217,22 @@
   async function localAllRecordingChunks() { const db=await openRecordingDB();return new Promise((resolve,reject)=>{const r=db.transaction('recordingChunks').objectStore('recordingChunks').getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);}); }
   async function localRecordingChunks(meetingId) { return (await localAllRecordingChunks()).filter(item=>item.meetingId===meetingId).sort((a,b)=>a.sequence-b.sequence); }
   async function clearLocalRecordingChunks(meetingId) { const chunks=await localRecordingChunks(meetingId);if(!chunks.length)return;const db=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite'),store=tx.objectStore('recordingChunks');chunks.forEach(item=>store.delete(item.id));tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('無法清理暫存錄音片段。'));}); }
+  async function hasPendingAsrWindows() {
+    const db=await openRecordingDB();
+    return new Promise((resolve,reject)=>{const request=db.transaction('asrWindows').objectStore('asrWindows').openCursor();request.onsuccess=()=>{const cursor=request.result;if(!cursor){resolve(false);return;}if(cursor.value.status!=='transcript_saved'){resolve(true);return;}cursor.continue();};request.onerror=()=>reject(request.error||new Error('無法檢查待辨識佇列。'));});
+  }
+  async function clearAsrWindows(meetingIds=null) {
+    const ids=meetingIds?new Set(meetingIds):null;if(ids&&!ids.size)return;
+    const db=await openRecordingDB();
+    await new Promise((resolve,reject)=>{const tx=db.transaction('asrWindows','readwrite'),store=tx.objectStore('asrWindows');
+      if(!ids)store.clear();
+      else for(const meetingId of ids){const request=store.index('meetingId').openCursor(IDBKeyRange.only(meetingId));request.onsuccess=()=>{const cursor=request.result;if(cursor){cursor.delete();cursor.continue();}};request.onerror=()=>{try{tx.abort();}catch{}};}
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法清理待辨識音訊。'));tx.onabort=()=>reject(tx.error||new Error('清理待辨識音訊已中止。'));
+    });
+  }
+  function stopLiveTranscriptionWorker() {
+    state.liveTranscriptionWorker?.terminate();state.liveTranscriptionWorker=null;state.liveSessions.clear();state.liveSessionId=null;
+  }
   async function localDeleteProject(projectId) {
     const project=await localRead('projects',projectId);if(!project)throw new Error('找不到這個專案。');
     const meetings=(await localAll('meetings')).filter((item)=>item.projectId===projectId),meetingIds=new Set(meetings.map((item)=>item.id));
@@ -223,14 +241,27 @@
     const db=await openLocalDB(),stores=['projects','meetings','segments','captures','tasks','audio'];
     await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.objectStore('projects').delete(projectId);for(const item of meetings)tx.objectStore('meetings').delete(item.id);for(const name of ['segments','captures','tasks','audio'])for(const item of related[name])tx.objectStore(name).delete(item.id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('刪除專案資料失敗。'));tx.onabort=()=>reject(tx.error||new Error('刪除專案資料已中止。'));});
     const chunkDb=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=chunkDb.transaction('recordingChunks','readwrite');for(const item of related.recordingChunks)tx.objectStore('recordingChunks').delete(item.id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});
+    await clearAsrWindows([...meetingIds]);
     for(const item of related.audio)replaceAudioObjectURL(item.id);for(const meeting of meetings){try{localStorage.removeItem(transcriptionMarkerKey(meeting.id));}catch{}}
     return {deleted:true,projectId};
   }
   async function persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs=0) {
-    if(!pagesMode) return api(`/api/meetings/${meetingId}/audio-chunks`,{method:'POST',headers:{'content-type':blob.type||'application/octet-stream','x-audio-chunk-index':String(sequence),'x-recording-offset-ms':String(sessionOffsetMs),'x-recording-timestamp-ms':String(timestampMs)},body:blob});
     const db=await openRecordingDB();
     await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite');tx.objectStore('recordingChunks').put({id:`${meetingId}:${sequence}`,meetingId,sequence,timestampMs,sessionOffsetMs,blob});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('錄音片段保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足，錄音片段未能保存。請結束錄音並匯出備份。');throw error;});
+    if(!pagesMode){state.sourceUpload=state.sourceUpload.then(()=>uploadSpooledChunk(meetingId,sequence));}
   }
+  async function uploadSpooledChunk(meetingId,sequence) {
+    const id=`${meetingId}:${sequence}`,item=await localReadRecordingChunk(id);if(!item)return;
+    let delayMs=1000;
+    while(true){
+      try{
+        await api(`/api/meetings/${meetingId}/audio-chunks`,{method:'POST',headers:{'content-type':item.blob.type||'application/octet-stream','x-audio-chunk-index':String(sequence),'x-recording-offset-ms':String(item.sessionOffsetMs||0),'x-recording-timestamp-ms':String(item.timestampMs||0)},body:item.blob});
+        await deleteLocalRecordingChunk(id);return;
+      }catch(error){if(!state.sourceUploadWarned){toast(`錄音片段已先保存到本機佇列，正在重試上傳：${error.message}`,true);state.sourceUploadWarned=true;}await new Promise((resolve)=>setTimeout(resolve,delayMs));delayMs=Math.min(delayMs*2,15000);}
+    }
+  }
+  async function localReadRecordingChunk(id){const db=await openRecordingDB();return new Promise((resolve,reject)=>{const r=db.transaction('recordingChunks').objectStore('recordingChunks').get(id);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
+  async function deleteLocalRecordingChunk(id){const db=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite');tx.objectStore('recordingChunks').delete(id);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});}
   const localPut=async(name,value)=>{ const db=await openLocalDB(); return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).put(value);tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('資料保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足。請先匯出備份或移除不需要的錄音後再試。');throw error;}); };
   const localDelete=async(name,key)=>{const db=await openLocalDB();return new Promise((resolve,reject)=>{const tx=db.transaction(name,'readwrite');tx.objectStore(name).delete(key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});};
   async function updateLocalCapture(captureId,body) {
@@ -518,6 +549,7 @@
     if((Array.isArray(payload.audio)&&payload.audio.length)||(Array.isArray(payload.recordingChunks)&&payload.recordingChunks.length))throw new Error('此備份含舊式內嵌錄音格式，無法以目前的 ZIP 匯出格式還原。');
     if(payload.recordingArchive)throw new Error('這份資料附有獨立錄音 ZIP；目前還原功能尚不支援匯入 ZIP，原有資料未變更。');
     if(!confirm('還原會取代此瀏覽器裡現有的專案、會議、逐字稿、工作與錄音。這份 JSON 不含錄音，還原後錄音會清空；請先確認另有保存錄音 ZIP。確定要取代嗎？'))return;
+    stopLiveTranscriptionWorker();
     const audio=[];
     const recordingChunks=[];
     const db=await openLocalDB(),stores=[...names,'audio'];
@@ -528,6 +560,7 @@
       tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法還原備份。'));tx.onabort=()=>reject(tx.error||new Error('還原已中止。'));
     });
     const chunkDb=await openRecordingDB();await new Promise((resolve,reject)=>{const tx=chunkDb.transaction('recordingChunks','readwrite'),store=tx.objectStore('recordingChunks');store.clear();for(const item of recordingChunks)store.put(item);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error('無法還原錄音片段。'));tx.onabort=()=>reject(tx.error||new Error('還原錄音片段已中止。'));});
+    await clearAsrWindows();state.liveSegmentCache.clear();
     for(const url of browserAudioUrls.values())URL.revokeObjectURL(url);browserAudioUrls.clear();state.data=null;state.meeting=null;await render();toast('備份已還原。');
   }
   const json = (value) => JSON.stringify(value);
@@ -753,9 +786,18 @@
   async function saveLiveTranscriptSegment(session,recordingId,segment) {
     const text=String(segment?.text||'').trim(),timestampMs=Math.max(0,Math.round(Number(segment?.timestampMs)||0));
     if(!text||!session||session.recordingId!==recordingId)return;
-    const duplicate=state.meeting?.segments?.some((saved)=>saved.transcriptionSource==='local-whisper'&&saved.recordingId===recordingId&&saved.timestampMs===timestampMs&&saved.text?.trim()===text);
-    if(duplicate)return;
+    let segmentCache=state.liveSegmentCache.get(session.meetingId);
+    if(!segmentCache){
+      segmentCache=(async()=>{
+        if(state.meeting?.id===session.meetingId)return [...(state.meeting.segments||[])];
+        try{return (await api(`/api/meetings/${encodeURIComponent(session.meetingId)}`)).meeting.segments||[];}catch{return [];}
+      })();state.liveSegmentCache.set(session.meetingId,segmentCache);
+    }
+    const savedSegments=await segmentCache;
+    const duplicate=savedSegments.some((saved)=>saved.transcriptionSource==='local-whisper'&&saved.recordingId===recordingId&&saved.timestampMs===timestampMs&&saved.text?.trim()===text);
+    if(duplicate){session.savedCount++;return;}
     const result=await api(`/api/meetings/${session.meetingId}/segments`,{method:'POST',body:json({timestampMs,speaker:segment.speaker||'未標記',text,transcriptionSource:'local-whisper',recordingId})});
+    savedSegments.push(result.segment);
     session.savedCount++;
     if(state.meeting?.id===session.meetingId){
       state.meeting.segments.push(result.segment);
@@ -769,7 +811,24 @@
   }
   function handleLiveTranscriptionMessage(message) {
     if(message.type==='progress'){state.liveStatus=/下載|載入|WebGPU|WASM/.test(message.message||'')?'載入模型…':'準備辨識…';updateLiveTranscriptStatus();return;}
-    const session=state.liveSessions.get(message.sessionId);
+    let session=state.liveSessions.get(message.sessionId);
+    if(!session&&message.meetingId&&['stream-window-result','stream-complete','stream-error','stream-storage-warning','stream-storage-recovered'].includes(message.type)){
+      session={sessionId:message.sessionId,meetingId:message.meetingId,recordingId:message.recordingId,pendingWrites:0,savedCount:0,hadError:false,completeReceived:false,finalized:false,recordingStopped:true};
+      state.liveSessions.set(message.sessionId,session);
+    }
+    if(message.type==='stream-recovery-error'){toast(`待辨識佇列無法恢復：${message.message}`,true);return;}
+    if(message.type==='stream-storage-warning'){
+      if(!state.asrStorageWarningShown){toast(message.message||'辨識音訊暫存失敗，系統會持續重試。',true);state.asrStorageWarningShown=true;}
+      if(session){session.storageRetrying=true;state.liveStatus='辨識音訊正在等待本機保存重試';updateLiveTranscriptStatus();}return;
+    }
+    if(message.type==='stream-storage-recovered'){state.asrStorageWarningShown=false;if(session){session.storageRetrying=false;state.liveStatus='辨識中';updateLiveTranscriptStatus();}return;}
+    if(message.type==='stream-queue-status'){
+      const warning=Number(message.unprocessedBytes)>PENDING_CHUNK_WARNING_BYTES;
+      if(warning&&!state.asrQueueWarned){toast('待語音辨識的錄音檔已超過 200 MB；錄音會繼續，辨識佇列會在背景處理。',true);state.asrQueueWarned=true;}
+      if(!warning)state.asrQueueWarned=false;
+      if(session){session.unprocessedBytes=Number(message.unprocessedBytes)||0;state.liveStatus=warning?'辨識佇列超過 200 MB，背景處理中':'辨識中';updateLiveTranscriptStatus();}
+      return;
+    }
     if(!session)return;
     if(message.type==='stream-progress'){state.liveStatus='辨識中';updateLiveTranscriptStatus();return;}
     if(message.type==='stream-partial'){
@@ -784,26 +843,49 @@
       void saveLiveTranscriptSegment(session,message.recordingId,message.segment).catch((error)=>{session.hadError=true;state.liveStatus=`即時文字保存失敗：${error.message}；錄音仍會保存，會後可重新產生。`;updateLiveTranscriptStatus();}).finally(()=>{session.pendingWrites--;finalizeLiveSession(session);});
       return;
     }
+    if(message.type==='stream-window-result'){
+      session.pendingWrites++;
+      void (async()=>{
+        try{
+          for(const segment of message.segments||[])await saveLiveTranscriptSegment(session,message.recordingId,segment);
+          session.hadError=false;
+          state.liveTranscriptionWorker?.postMessage({type:'stream-window-ack',sessionId:session.sessionId,windowId:message.windowId,success:true});
+        }catch(error){session.hadError=true;state.liveStatus=`辨識結果保存失敗，會自動重試：${error.message}`;state.liveTranscriptionWorker?.postMessage({type:'stream-window-ack',sessionId:session.sessionId,windowId:message.windowId,success:false});updateLiveTranscriptStatus();}
+        finally{session.pendingWrites--;}
+      })();
+      return;
+    }
     if(message.type==='stream-complete'){
       session.coverageGap=Boolean(message.coverageGap);session.completeReceived=true;finalizeLiveSession(session);
     }
   }
   function ensureLiveTranscriptionWorker() {
     if(state.liveTranscriptionWorker)return state.liveTranscriptionWorker;
-    const worker=new Worker('./transcription-worker.js?v=20261219-stream1',{type:'module'});
+    const worker=new Worker('./transcription-worker.js?v=20261221-asr-resume1',{type:'module'});
     worker.onmessage=({data})=>handleLiveTranscriptionMessage(data||{});
     worker.onerror=(event)=>{
-      for(const session of state.liveSessions.values()){session.hadError=true;session.completeReceived=true;finalizeLiveSession(session);}
-      state.liveTranscriptionWorker=null;worker.terminate();state.liveStatus=`即時辨識程序停止：${event.message||'模型工作程序發生問題'}。錄音仍會保存，可會後重新產生逐字稿。`;updateLiveTranscriptStatus();
+      const activeSession=state.liveSessionId?state.liveSessions.get(state.liveSessionId):null;
+      for(const session of [...state.liveSessions.values()])if(session!==activeSession){session.hadError=true;session.completeReceived=true;finalizeLiveSession(session);}
+      state.liveTranscriptionWorker=null;worker.terminate();state.liveStatus=`即時辨識程序正在恢復：${event.message||'模型工作程序發生問題'}。錄音會繼續保存。`;updateLiveTranscriptStatus();
+      setTimeout(()=>{
+        const replacement=ensureLiveTranscriptionWorker();
+        if(activeSession&&state.liveSessions.has(activeSession.sessionId)){
+          activeSession.hadError=false;activeSession.coverageGap=true;
+          replacement.postMessage({type:'stream-start',sessionId:activeSession.sessionId,meetingId:activeSession.meetingId,recordingId:activeSession.recordingId,baseOffsetMs:Number(state.sessionOffset)||0,resumeAtMs:currentOffset(),coverageGap:true});
+        }else replacement.postMessage({type:'stream-resume'});
+      },2000);
     };
     state.liveTranscriptionWorker=worker;return worker;
+  }
+  async function resumePendingAsr() {
+    try{if(await hasPendingAsrWindows())ensureLiveTranscriptionWorker().postMessage({type:'stream-resume'});}
+    catch(error){toast(`待辨識佇列無法載入：${error.message}`,true);}
   }
   async function startLiveTranscriptionCapture(recordingId) {
     if(!state.stream||!recordingId||!window.AudioWorkletNode||!window.AudioContext){state.liveStatus='此瀏覽器無法啟動即時字幕；錄音仍會保存，可會後產生逐字稿。';updateLiveTranscriptStatus();return false;}
     let session=state.liveSessionId?state.liveSessions.get(state.liveSessionId):null;
     if(session?.hadError){state.liveStatus='即時辨識已暫停；錄音仍會保存，會後可產生完整逐字稿。';updateLiveTranscriptStatus();return false;}
     if(!session){
-      if([...state.liveSessions.values()].some((item)=>!item.finalized)){state.liveStatus='上一段即時辨識仍在整理；這段錄音會先保存，稍後可會後補跑逐字稿。';updateLiveTranscriptStatus();return false;}
       const worker=ensureLiveTranscriptionWorker(),sessionId=crypto.randomUUID();
       session={sessionId,meetingId:state.meeting.id,recordingId,pendingWrites:0,savedCount:0,hadError:false,completeReceived:false,finalized:false};
       state.liveSessions.set(sessionId,session);state.liveSessionId=sessionId;state.liveDraft='';state.liveStatus='載入模型…';
@@ -854,12 +936,25 @@
     if(state.meeting?.status==='live')renderMeeting(state.route);
     toast(`${message}。已盡力保存目前錄音片段，可按「保存已錄片段並進入整理」恢復。`,true);
   }
+  async function persistRecordingChunkUntilSaved(meetingId,blob,sequence,timestampMs,sessionOffsetMs) {
+    let delayMs=1000;
+    while(true) {
+      try { await persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs); return; }
+      catch(error) {
+        const label=$('#transcription-state');if(label)label.textContent=`錄音片段正在等待保存重試：${error.message}；錄音會繼續。`;
+        if(!state.chunkRetryWarned){toast(`錄音片段保存遇到問題，系統會持續重試；錄音仍會繼續。${error.message}`,true);state.chunkRetryWarned=true;}
+        await new Promise((resolve)=>setTimeout(resolve,delayMs));
+        delayMs=Math.min(delayMs*2,15000);
+      }
+    }
+  }
   async function startRecordingSession() {
     const m=state.meeting; if(!m||state.audioInputStarting)return false;
     syncAudioInputSelectionFromControl();state.audioInputStarting=true;const deviceSelect=$('#audio-input-device');if(deviceSelect)deviceSelect.disabled=true;
     let preferredInputId=state.audioInputDeviceId,preferredInputLabel=state.audioInputLabel;
     const previousStatus=m.status;let reopenedMeeting=false;
-    state.chunks=[];state.chunkSequence=0;state.chunkPersist=Promise.resolve();state.chunkSaveError=null;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
+    const savedSpool=pagesMode?[]:await localRecordingChunks(m.id), serverNext=pagesMode?0:Number(m.audioRecovery?.chunks||0), spoolNext=savedSpool.reduce((next,item)=>Math.max(next,Number(item.sequence)+1),0);
+    state.chunks=[];state.chunkSequence=Math.max(serverNext,spoolNext);state.chunkPersist=Promise.resolve();state.sourceUpload=Promise.resolve();for(const item of savedSpool.sort((a,b)=>a.sequence-b.sequence))state.sourceUpload=state.sourceUpload.then(()=>uploadSpooledChunk(m.id,item.sequence));state.chunkSaveError=null;state.pendingChunkBytes=0;state.chunkRetryWarned=false;state.chunkBacklogWarned=false;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
     try {
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此瀏覽器不支援錄音');
       if(pagesMode) await clearLocalRecordingChunks(m.id);
@@ -873,12 +968,14 @@
       preferredInputId=state.audioInputDeviceId||preferredInputId;preferredInputLabel=state.audioInputLabel||preferredInputLabel;
       state.audioInputError='';void refreshAudioInputs();
       const type = ['audio/webm;codecs=opus','audio/webm','audio/mp4'].find((t)=>window.MediaRecorder && MediaRecorder.isTypeSupported(t));
-      state.recorder = new MediaRecorder(state.stream, type ? {mimeType:type} : undefined);
+      state.recorder = new MediaRecorder(state.stream, { ...(type?{mimeType:type}:{}), audioBitsPerSecond:RECORDING_AUDIO_BITS_PER_SECOND });
+      const actualBitrate=Number(state.recorder.audioBitsPerSecond)||0;
+      if(actualBitrate&&actualBitrate<RECORDING_AUDIO_BITS_PER_SECOND*0.75)toast(`瀏覽器實際錄音位元率為 ${Math.round(actualBitrate/1000)} kbps，低於要求的 96 kbps。`,true);
       state.sessionRecordingId=crypto.randomUUID();
       if(previousStatus!=='live') { await api(`/api/meetings/${m.id}`,{method:'PATCH',body:json({status:'live'})});m.status='live';m.endsAt=null;reopenedMeeting=true; }
       state.unexpectedEndHandled=false;
       state.stream.getAudioTracks().forEach((track)=>track.addEventListener('ended',()=>handleUnexpectedRecordingEnd(state.recorder,'麥克風連線中斷'),{once:true}));
-      state.recorder.ondataavailable = (event)=>{ if(event.data?.size) { const sequence=state.chunkSequence++, timestampMs=currentOffset(); state.chunks.push(event.data); if(!state.chunkSaveError)state.chunkPersist=state.chunkPersist.then(()=>persistRecordingChunk(m.id,event.data,sequence,timestampMs,state.sessionOffset)).catch((error)=>{state.chunkSaveError=error;const label=$('#transcription-state');if(label)label.textContent=`錄音片段未能繼續保存：${error.message} 請立即保存目前片段。`;toast(`錄音片段保存失敗：${error.message}。請立即結束並保存目前片段。`,true);try{state.recorder?.stop();}catch{}void stopLiveAudioCapture(true);state.stream?.getTracks().forEach((track)=>track.stop());state.stream=null;stopTimer();}); } };
+      state.recorder.ondataavailable = (event)=>{ if(event.data?.size) { const sequence=state.chunkSequence++, timestampMs=currentOffset(); state.chunkPersist=state.chunkPersist.then(()=>persistRecordingChunkUntilSaved(m.id,event.data,sequence,timestampMs,state.sessionOffset)); } };
       state.recorder.onerror=()=>handleUnexpectedRecordingEnd(state.recorder,'錄音程序意外中止');
       state.recorder.start(1000); state.canContinueRecording=false; state.startedAt=Date.now(); startTimer();
       await startLiveTranscriptionCapture(state.sessionRecordingId);
@@ -914,13 +1011,17 @@
     const recorder=state.recorder,offsetMs=Number(state.sessionOffset)||0,durationMs=Math.max(0,currentOffset()-offsetMs);
     if(recorder.state!=='inactive')await new Promise((resolve)=>{recorder.onstop=resolve;try{recorder.stop();}catch{resolve();}});
     await state.chunkPersist;
+    if(!pagesMode)await state.sourceUpload;
     await stopLiveAudioCapture(true);
-    const blob=state.chunks.length?new Blob(state.chunks,{type:recorder.mimeType||'audio/webm'}):null;
+    const savedChunks=pagesMode?await localRecordingChunks(state.meeting.id):[];
+    const blob=savedChunks.length?new Blob(savedChunks.map((item)=>item.blob),{type:recorder.mimeType||'audio/webm'}):null;
     stopStreamTracks();state.recorder=null;stopTimer();state.startedAt=0;state.elapsed=offsetMs+durationMs;
     if(blob?.size)state.pendingAudio={id:state.sessionRecordingId||crypto.randomUUID(),blob,offsetMs,durationMs};
+    else if(!pagesMode&&state.chunkSequence)state.pendingAudio={id:state.sessionRecordingId||crypto.randomUUID(),offsetMs,durationMs,commitChunks:true};
     state.sessionRecordingId=null;
     if(state.pendingAudio)await uploadPendingRecording();
-    state.canContinueRecording=true;await refresh();await render();return !!blob?.size;
+    const savedRecording=!!blob?.size||(!pagesMode&&state.chunkSequence>0);
+    state.canContinueRecording=true;await refresh();await render();return savedRecording;
   }
   async function changeActiveAudioInput() {
     if(state.audioInputSwitching||!state.recorder)return;
@@ -937,7 +1038,8 @@
   async function uploadPendingRecording() {
     if(!state.pendingAudio||!state.meeting)return false;
     const pending=state.pendingAudio;
-    await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':pending.blob.type||'audio/webm','x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)},body:pending.blob});
+    if(pending.commitChunks)await api(`/api/meetings/${state.meeting.id}/audio-chunks/commit`,{method:'POST',headers:{'x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)}});
+    else await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':pending.blob.type||'audio/webm','x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)},body:pending.blob});
     if(state.pendingAudio?.id===pending.id)state.pendingAudio=null;
     return true;
   }
@@ -1015,7 +1117,17 @@
     if(action==='edit-project') return editProjectModal(project(id)||project(state.route?.id));
     if(action==='export-project') return exportProject(target.dataset.projectId||state.route?.id);
     if(action==='export-meeting') return exportMeeting(state.meeting?.id||id);
-    if(action==='delete-project') { const item=project(id)||project(state.route?.id);if(!item)throw new Error('找不到這個專案。');if(!confirm(`確定刪除「${item.name}」？這會一併永久刪除其中的會議、錄音、逐字稿與工作，無法復原。請先匯出備份。`))return;const meetings=(state.data?.meetings||[]).filter((meeting)=>meeting.projectId===item.id);for(const meeting of meetings){for(const recording of meeting.recordings||[])replaceAudioObjectURL(recording.id);if(meeting.audio?.id)replaceAudioObjectURL(meeting.audio.id);}await api(`/api/projects/${item.id}`,{method:'DELETE'});for(const meeting of meetings)localStorage.removeItem(transcriptionMarkerKey(meeting.id));modalRoot.innerHTML='';state.data=null;state.meeting=null;location.hash='#home';await render();toast('專案及其會議、錄音與工作已刪除。');return; }
+    if(action==='delete-project') {
+      const item=project(id)||project(state.route?.id);if(!item)throw new Error('找不到這個專案。');
+      if(!confirm(`確定刪除「${item.name}」？這會一併永久刪除其中的會議、錄音、逐字稿與工作，無法復原。請先匯出備份。`))return;
+      const meetings=(state.data?.meetings||[]).filter((meeting)=>meeting.projectId===item.id),meetingIds=meetings.map((meeting)=>meeting.id);
+      stopLiveTranscriptionWorker();
+      try{await api(`/api/projects/${item.id}`,{method:'DELETE'});await clearAsrWindows(meetingIds);}
+      catch(error){void resumePendingAsr();throw error;}
+      state.liveSegmentCache.clear();
+      for(const meeting of meetings){for(const recording of meeting.recordings||[])replaceAudioObjectURL(recording.id);if(meeting.audio?.id)replaceAudioObjectURL(meeting.audio.id);localStorage.removeItem(transcriptionMarkerKey(meeting.id));}
+      modalRoot.innerHTML='';state.data=null;state.meeting=null;location.hash='#home';await render();void resumePendingAsr();toast('專案及其會議、錄音與工作已刪除。');return;
+    }
     if(action==='set-task-filter') { const scope=target.dataset.scope, filter=target.dataset.filter; if(['all','todo','in_progress','done'].includes(filter)&&['work','projectWork'].includes(scope)){state.filters[scope]=filter;await render();} return; }
     if(action==='set-work-sort') { const key=target.dataset.sort;if(['title','project','assignee','status','dueDate'].includes(key)){if(state.workTable.sortKey===key)state.workTable.sortDirection=state.workTable.sortDirection==='asc'?'desc':'asc';else{state.workTable.sortKey=key;state.workTable.sortDirection='asc';}await render();}return; }
     if(action==='new-meeting') return newMeetingModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
@@ -1081,4 +1193,5 @@
   });
   window.addEventListener('hashchange',()=>{ if(ignoreNextHashChange){ignoreNextHashChange=false;return;} void render(); });
   render();
+  void resumePendingAsr();
 })();
