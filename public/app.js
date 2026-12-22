@@ -656,12 +656,13 @@
     const recordingsMarkup = savedRecordings.map((item,index)=>{const filename=`${safeFileName(m.title)}-錄音${String(index+1).padStart(2,'0')}.${audioExtension(item.type)}`;return `<div class="recording-item"><span>錄音 ${index+1} · ${durationText(item.durationMs||0)} · ${(item.bytes/1024/1024).toFixed(1)} MB</span><span class="recording-actions"><a class="text-link" href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">播放 ↗</a><a class="text-link" href="${escapeHtml(item.url)}" download="${escapeHtml(filename)}" aria-label="下載錄音 ${index+1}">下載 ↓</a></span></div>`;}).join('');
     const recordedDuration=savedRecordings.reduce((total,item)=>total+(Number(item.durationMs)||0),0);
     const streamPending=[...state.liveSessions.values()].some((session)=>session.meetingId===m.id&&!session.finalized);
-    const liveTranscriptMarkup=(m.status==='live'||streamPending)?`<div class="transcript-live" aria-live="polite"><div class="transcript-live-head"><strong>即時字幕</strong><span id="live-transcription-status">${escapeHtml(state.liveStatus||'載入模型…')}</span></div><p id="transcript-live-draft">${escapeHtml(state.liveDraft||'等待語音…')}</p></div>`:'';
-    const transcriptStatus=state.transcriptionMessage||(m.status==='live'?'即時字幕辨識中。':hasSavedRecording&&!m.segments.length?'錄音已保存，尚未產生逐字稿。':'可錄音、補登逐字稿或記錄結論。');
+    const liveSttEnabled=loadLiveSttPreference(localStorage);
+    const liveTranscriptMarkup=(m.status==='live'||streamPending)?`<div class="transcript-live" aria-live="polite"><div class="transcript-live-head"><strong>即時字幕</strong><span id="live-transcription-status">${escapeHtml(state.liveStatus||(liveSttEnabled?'載入模型…':'已關閉；錄音仍會保存，會後可手動產生逐字稿。'))}</span></div>${liveSttEnabled?`<p id="transcript-live-draft">${escapeHtml(state.liveDraft||'等待語音…')}</p>`:''}</div>`:'';
+    const transcriptStatus=state.transcriptionMessage||(m.status==='live'?(liveSttEnabled?'即時字幕辨識中。':'只錄音；會後仍可手動產生逐字稿。'):hasSavedRecording&&!m.segments.length?'錄音已保存，尚未產生逐字稿。':'可錄音、補登逐字稿或記錄結論。');
     const captures = m.captures.map((item)=>captureCard(item,isReview)).join('');
     view.innerHTML = `<div class="page meeting-page">
       <div class="breadcrumb"><a href="#project/${m.projectId}">${escapeHtml(p?.name||'專案')}</a><span>／</span><a href="#meetings">會議</a></div>
-      <header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name||'')}　·　${m.participants?.length||0} 位參與者</p></div><div class="header-actions">${actions}</div></header>
+      <header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name||'')}　·　${m.participants?.length||0} 位參與者</p>${!recorderActive&&!recorderPaused&&!saveFailed&&!interrupted?`<div class="live-stt-choice"><label><input id="live-stt-enabled" type="checkbox" ${liveSttEnabled?'checked':''}> <span><strong>啟用即時逐字稿</strong><small>首次使用需下載約 760 MB 本機語音模型，並使用較多裝置資源。關閉時只錄音；會後仍可手動產生逐字稿。</small></span></label></div>`:''}</div><div class="header-actions">${actions}</div></header>
       ${m.agenda?`<section class="meeting-agenda surface-card"><strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p></section>`:''}
       ${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}
       <div class="recording-toolbar ${recorderActive?'is-recording':''}">
@@ -670,7 +671,7 @@
         <div class="recording-device-control"><label for="audio-input-device">麥克風</label><div class="recording-device-row"><select id="audio-input-device" aria-label="選擇錄音麥克風" ${state.audioInputSwitching||state.audioInputStarting?'disabled':''}>${audioInputOptionsMarkup()}</select><button type="button" class="recording-device-refresh" data-action="refresh-audio-inputs" aria-label="重新掃描麥克風" title="重新掃描麥克風" ${recorderActive||recorderPaused||state.audioInputSwitching||state.audioInputStarting?'disabled':''}>↻</button><button type="button" class="recording-device-refresh recording-device-test" data-action="test-audio-input" aria-label="測試所選麥克風" title="短暫測試，不會保存音訊" ${recorderActive||recorderPaused||state.audioInputSwitching||state.audioInputStarting?'disabled':''}>測試</button></div><small id="audio-input-status" data-kind="${state.audioInputError?'error':'info'}" role="status" ${state.audioInputError||(recorderActive||recorderPaused)&&state.activeAudioInputLabel||state.audioInputSwitching||state.audioInputStarting?'':'hidden'}>${escapeHtml(state.audioInputError?state.audioInputError:state.audioInputStarting?'正在啟動所選麥克風…':state.audioInputSwitching?'正在保存目前片段並切換麥克風…':(recorderActive||recorderPaused)&&state.activeAudioInputLabel?`錄音實際使用：「${state.activeAudioInputLabel}」。`:state.audioInputStatus)}</small></div>
       </div>
       ${interrupted?`<div class="meeting-review-banner"><div><strong>這場會議的錄音工作階段已中斷</strong><p>${interruptedCount?`${pagesMode?'瀏覽器':'本機'}已保存 ${interruptedCount} 個錄音片段。`:m.recordings?.length?'之前保存的錄音段和逐字稿仍保留。':'沒有已保存的錄音片段；既有逐字稿仍保留。'}</p></div></div>`:''}
-      <div class="privacy-notice"><span class="privacy-icon">ⓘ</span><span>錄音與辨識都在此裝置進行。音訊不會上傳。請定期匯出備份。</span></div>
+      <div class="privacy-notice"><span class="privacy-icon">ⓘ</span><span>錄音保存在此裝置。啟用即時或會後本機辨識時，語音模型在此裝置執行；音訊不會上傳。請定期匯出備份。</span></div>
       <div class="meeting-columns">
         <section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">MEETING TRANSCRIPT</p><h2 class="section-title">逐字稿 <span id="transcript-count" class="review-count">${m.segments.length}</span></h2><span class="transcript-speaker-note" id="transcript-speaker-note" ${hasUnassignedSpeaker?'':'hidden'}>發言者尚未區分</span></div><span class="meeting-meta">${m.status==='live'?'錄音中':'會議內容'}</span></div>
           <div class="transcript-scroll" id="transcript-scroll"><div class="transcript-body">${segmentMarkup||`<div class="transcript-empty"><span>◌</span><strong>目前沒有逐字稿</strong><p>可在下方補登逐字稿。</p></div>`}<div id="transcript-live-results"></div></div>${liveTranscriptMarkup}</div>
@@ -878,6 +879,7 @@
     state.liveTranscriptionWorker=worker;return worker;
   }
   async function resumePendingAsr() {
+    if(!loadLiveSttPreference(localStorage))return;
     try{if(await hasPendingAsrWindows())ensureLiveTranscriptionWorker().postMessage({type:'stream-resume'});}
     catch(error){toast(`待辨識佇列無法載入：${error.message}`,true);}
   }
@@ -978,7 +980,7 @@
       state.recorder.ondataavailable = (event)=>{ if(event.data?.size) { const sequence=state.chunkSequence++, timestampMs=currentOffset(); state.chunkPersist=state.chunkPersist.then(()=>persistRecordingChunkUntilSaved(m.id,event.data,sequence,timestampMs,state.sessionOffset)); } };
       state.recorder.onerror=()=>handleUnexpectedRecordingEnd(state.recorder,'錄音程序意外中止');
       state.recorder.start(1000); state.canContinueRecording=false; state.startedAt=Date.now(); startTimer();
-      await startLiveTranscriptionCapture(state.sessionRecordingId);
+      await startLiveTranscriptionIfEnabled(loadLiveSttPreference(localStorage),state.sessionRecordingId,startLiveTranscriptionCapture);
     } catch (error) {
       state.audioInputStarting=false;
       await stopLiveAudioCapture(true);state.sessionRecordingId=null;
@@ -1064,7 +1066,7 @@
     if(state.recorder?.state!=='paused')return;
     state.runOffset=state.elapsed;state.startedAt=Date.now();
     if(!await recorderTransition(state.recorder,'resume','resume','recording')){state.startedAt=0;stopTimer();toast('瀏覽器未能繼續錄音，請再試一次或保存目前片段。',true);return;}
-    await startLiveTranscriptionCapture(state.sessionRecordingId);
+    await startLiveTranscriptionIfEnabled(loadLiveSttPreference(localStorage),state.sessionRecordingId,startLiveTranscriptionCapture);
     startTimer();renderMeeting(state.route);
   }
   async function finishMeeting() {
@@ -1168,6 +1170,7 @@
   document.addEventListener('keydown',(event)=>{ if(event.target.matches('.manual-transcript textarea')&&event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();event.target.form?.requestSubmit();return;} if((event.key==='Enter'||event.key===' ') && event.target.matches('[role="button"][data-action]')) { event.preventDefault(); event.target.click(); } if(event.key==='Escape') modalRoot.innerHTML=''; });
   document.addEventListener('change', async (event)=>{
     const target=event.target;
+    if(target.matches('#live-stt-enabled')) { saveLiveSttPreference(localStorage,target.checked);if(target.checked)void resumePendingAsr();return; }
     if(target.matches('#backup-file')) { const file=target.files?.[0]; target.value=''; if(file) { try { await restoreBackup(file); } catch(error) { toast(`還原失敗：${error.message}`,true); } } return; }
     if(target.matches('#audio-input-device')) { state.audioInputDeviceId=target.value;state.audioInputLabel=state.audioInputDevices.find((device)=>device.deviceId===target.value)?.label||'';state.audioInputError='';try{if(state.audioInputDeviceId){localStorage.setItem('meetroom:audio-input-device',state.audioInputDeviceId);localStorage.setItem('meetroom:audio-input-label',state.audioInputLabel);}else{localStorage.removeItem('meetroom:audio-input-device');localStorage.removeItem('meetroom:audio-input-label');}}catch{}state.audioInputStatus=state.audioInputDeviceId?'下一段錄音會使用所選麥克風。':'下一段錄音會使用系統預設麥克風。';updateAudioInputStatus();if(state.recorder&&(state.recorder.state==='recording'||state.recorder.state==='paused'))void changeActiveAudioInput();return; }
     if(target.matches('[data-work-filter]')) { const key=target.dataset.workFilter,value=target.value;if(['project','assignee','status'].includes(key)){state.workTable[key]=value;await render();}return; }
