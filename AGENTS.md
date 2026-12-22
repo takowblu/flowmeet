@@ -16,6 +16,9 @@
 ## GitHub connection method
 
 - This repository's only supported development network path is `exec_command` with `sandbox_permissions: "require_escalated"`, using the credentials already configured in the ignored project `.env` file (`GIT_KEY` and `GIT_REPO_URL`). Check this configuration before reporting GitHub access as unavailable.
+- A worktree under `/private/tmp` does not contain the ignored `.env`. When working there, source `.env` from the original project checkout by absolute path (for example, `set -a; . /absolute/path/to/flowmeet/.env; set +a`) while keeping the command's working directory in the worktree. Do not copy `.env` into a worktree.
+- `GIT_REPO_URL` is the Git clone URL, not a GitHub API base URL. For API calls, remove the `https://github.com/` prefix and optional `.git` suffix from `GIT_REPO_URL`, then use `https://api.github.com/repos/{owner}/{repo}`. A 404 from appending API paths directly to the clone URL is a URL construction error; it does not establish that the token is invalid.
+- For GitHub API calls, use Node's built-in `fetch` from the escalated command and read `GIT_KEY` from `process.env`; do not interpolate the token into a URL, shell command argument, or printed output. Derive the API base in the process, pass the token in the request's `Authorization` header, and print only the fields needed from the response.
 - Do not use sandbox network attempts as a fallback. If the outside-sandbox request is unavailable or blocked, stop and report the exact blocker.
 - Load credentials into the process environment only. Never print, commit, place in command arguments, or persist the token in Git configuration, a remote URL, scripts, logs, or issue/PR text.
 - Use the configured repository URL as the target; do not silently substitute another repository.
