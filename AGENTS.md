@@ -13,6 +13,13 @@
 - Never commit to, push to, or merge into `main`. Open pull requests with `develop` as the base only.
 - Do not start work unless the `develop` branch is available and the GitHub credentials support the required remote actions.
 
+## GitHub connection method
+
+- This repository's only supported development network path is `exec_command` with `sandbox_permissions: "require_escalated"`, using the credentials already configured in the ignored project `.env` file (`GIT_KEY` and `GIT_REPO_URL`). Check this configuration before reporting GitHub access as unavailable.
+- Do not use sandbox network attempts as a fallback. If the outside-sandbox request is unavailable or blocked, stop and report the exact blocker.
+- Load credentials into the process environment only. Never print, commit, place in command arguments, or persist the token in Git configuration, a remote URL, scripts, logs, or issue/PR text.
+- Use the configured repository URL as the target; do not silently substitute another repository.
+
 ## Test-first implementation
 
 - Before changing production code, add or update a focused test that captures the issue's expected behavior.

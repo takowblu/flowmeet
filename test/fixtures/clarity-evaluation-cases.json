@@ -1,0 +1,130 @@
+[
+  {
+    "id": "synthetic-01",
+    "source": "synthetic",
+    "text": "明確決定週五由小林寄出更新後的報價。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "語句可理解，決定事項和負責人清楚。"
+  },
+  {
+    "id": "synthetic-02",
+    "source": "synthetic",
+    "text": "下週先…那個…費用可能兩個都，不是，先不要。",
+    "transcriptClarity": "unclear",
+    "decisionClarity": "insufficient",
+    "rationale": "辨識文字破碎，無法判斷實際決定；應回聽來源。"
+  },
+  {
+    "id": "synthetic-03",
+    "source": "synthetic",
+    "text": "這個方向我們再看看，先照剛才說的處理。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "unclear",
+    "rationale": "逐字稿可讀，但未說明採用何種方向或具體後續。"
+  },
+  {
+    "id": "synthetic-04",
+    "source": "synthetic",
+    "text": "這次是進度分享，大家確認目前沒有需要決定的事項。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "not_stated",
+    "rationale": "明確表示沒有待決事項，不應因缺少決策而提示。"
+  },
+  {
+    "id": "synthetic-05",
+    "source": "synthetic",
+    "text": "選擇 A 方案，阿杰負責週三前完成原型。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "選擇、負責人與期限明確。"
+  },
+  {
+    "id": "synthetic-06",
+    "source": "synthetic",
+    "text": "就選那個吧，下週開始。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "unclear",
+    "rationale": "文字清楚，但「那個」沒有可辨認的方案指涉。"
+  },
+  {
+    "id": "synthetic-07",
+    "source": "synthetic",
+    "text": "我們確認採用藍色版面，今天先不討論上線日期。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "版面決策清楚；未決定上線日期也被明確交代。"
+  },
+  {
+    "id": "synthetic-08",
+    "source": "synthetic",
+    "text": "原型先維持目前版本，後續如果有問題再提出。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "雖然沒有新工作負責人或期限，當前決定仍然明確。"
+  },
+  {
+    "id": "synthetic-09",
+    "source": "synthetic",
+    "text": "預算大概可以，然後應該就照之前那個方式吧。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "unclear",
+    "rationale": "句子可讀，但預算與執行方式都沒有形成確定結果。"
+  },
+  {
+    "id": "synthetic-10",
+    "source": "synthetic",
+    "text": "今天回顧了客服回饋、錯誤數量和本週流量。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "not_stated",
+    "rationale": "只有資訊回顧，沒有提出應做而尚未定案的決策。"
+  },
+  {
+    "id": "synthetic-11",
+    "source": "synthetic",
+    "text": "我們先不改價格，等月底的數據出來再評估。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "暫緩調價和重新評估的條件已明確。"
+  },
+  {
+    "id": "synthetic-12",
+    "source": "synthetic",
+    "text": "那批先交給…（音訊中斷）…下次再說。",
+    "transcriptClarity": "unclear",
+    "decisionClarity": "insufficient",
+    "rationale": "關鍵片段中斷，無法可靠判定負責對象或結論。"
+  },
+  {
+    "id": "synthetic-13",
+    "source": "synthetic",
+    "text": "今天沒有要決定的事情，先把兩種做法整理給大家看。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "not_stated",
+    "rationale": "清楚說明本次不做決定，屬於非決策而非模糊決策。"
+  },
+  {
+    "id": "synthetic-14",
+    "source": "synthetic",
+    "text": "下週一，嗯…把舊的那個先停掉，新的就…再確認。",
+    "transcriptClarity": "unclear",
+    "decisionClarity": "insufficient",
+    "rationale": "語句和指涉都不完整，不能可靠評估決策清晰度。"
+  },
+  {
+    "id": "synthetic-15",
+    "source": "synthetic",
+    "text": "下季度仍維持原本的支援時段，不需要新增夜間輪值。",
+    "transcriptClarity": "clear",
+    "decisionClarity": "clear",
+    "rationale": "保留現行安排和不新增輪值的決定均明確。"
+  },
+  {
+    "id": "synthetic-16",
+    "source": "synthetic",
+    "text": "只聽到「我覺得可以」，前後句和討論主題都未保存。",
+    "transcriptClarity": "insufficient",
+    "decisionClarity": "insufficient",
+    "rationale": "可用片段和上下文太少，不能判斷是同意哪件事。"
+  }
+]
