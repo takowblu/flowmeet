@@ -222,6 +222,17 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 /* Keep microphone selection available in the recording toolbar without taking a full row. */
 .recording-toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 14px; }
+.live-stt-choice { grid-column: 1 / -1; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #f8faf8; }
+.live-stt-choice label { display: flex; align-items: flex-start; gap: 10px; min-height: 40px; cursor: pointer; }
+.live-stt-choice input { width: 20px; height: 20px; flex: 0 0 20px; margin: 2px 0 0; accent-color: var(--teal-700); }
+.live-stt-choice span { display: grid; gap: 3px; }
+.live-stt-choice strong { color: var(--ink); font-size: 12px; }
+.live-stt-choice small { color: var(--ink-soft); font-size: 11px; line-height: 1.5; }
+@media (max-width: 650px) {
+  .meeting-hero { flex-wrap: wrap; }
+  .meeting-hero-copy { flex: 1 1 100%; }
+  .meeting-hero .header-actions { width: 100%; flex-direction: row; justify-content: flex-start; align-items: center; }
+}
 .recording-left { grid-column: 1; grid-row: 1; min-width: 0; }
 .recording-device-control { position: relative; display: flex; align-items: center; gap: 7px; grid-column: 2; grid-row: 1; justify-self: end; }
 .recording-device-control label { color: var(--ink-soft); font-size: 9px; font-weight: 700; white-space: nowrap; }
