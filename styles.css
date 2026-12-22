@@ -222,12 +222,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 
 /* Keep microphone selection available in the recording toolbar without taking a full row. */
 .recording-toolbar { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 6px 14px; }
-.live-stt-choice { grid-column: 1 / -1; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #f8faf8; }
-.live-stt-choice label { display: flex; align-items: flex-start; gap: 10px; min-height: 40px; cursor: pointer; }
-.live-stt-choice input { width: 20px; height: 20px; flex: 0 0 20px; margin: 2px 0 0; accent-color: var(--teal-700); }
-.live-stt-choice span { display: grid; gap: 3px; }
-.live-stt-choice strong { color: var(--ink); font-size: 12px; }
-.live-stt-choice small { color: var(--ink-soft); font-size: 11px; line-height: 1.5; }
+.live-stt-choice { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 0 8px; grid-column: 1 / -1; width: min(100%, 460px); padding: 5px 10px; border: 1px solid var(--line); border-radius: 9px; background: #f8faf8; }
+.live-stt-choice label { grid-column: 1; display: flex; align-items: center; gap: 9px; min-height: 44px; cursor: pointer; }
+.live-stt-choice input { width: 19px; height: 19px; flex: 0 0 19px; margin: 0; accent-color: var(--teal-700); }
+.live-stt-choice label span { display: grid; gap: 1px; }
+.live-stt-choice strong { color: var(--ink); font-size: 11px; }
+.live-stt-choice small { color: var(--ink-soft); font-size: 10px; line-height: 1.4; }
+.live-stt-details { grid-column: 2; margin: 0; }
+.live-stt-details[open] { grid-column: 1 / -1; }
+.live-stt-details summary { display: flex; align-items: center; max-width: 140px; min-height: 44px; padding: 4px 0; color: var(--teal-800); font-size: 10px; line-height: 1.4; cursor: pointer; }
+.live-stt-details p { margin: 0 0 4px; color: var(--ink-soft); font-size: 10px; line-height: 1.45; }
 @media (max-width: 650px) {
   .meeting-hero { flex-wrap: wrap; }
   .meeting-hero-copy { flex: 1 1 100%; }
