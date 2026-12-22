@@ -1,6 +1,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const { finished } = require('node:stream/promises');
+const { createWriteStream } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 
@@ -36,14 +38,24 @@ function success(res, payload, status = 200) { send(res, status, payload); }
 
 async function readBody(req, limit = JSON_LIMIT) {
   const declared = Number(req.headers['content-length'] || 0);
-  if (declared > limit) fail(413, 'Request body is too large.', 'body_too_large');
+  if (declared > limit) {
+    req.resume();
+    fail(413, 'Request body is too large.', 'body_too_large');
+  }
   const chunks = [];
   let size = 0;
+  let tooLarge = false;
   for await (const chunk of req) {
+    if (tooLarge) continue;
     size += chunk.length;
-    if (size > limit) fail(413, 'Request body is too large.', 'body_too_large');
+    if (size > limit) {
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
     chunks.push(chunk);
   }
+  if (tooLarge) fail(413, 'Request body is too large.', 'body_too_large');
   return Buffer.concat(chunks);
 }
 async function readJSON(req) {
@@ -101,14 +113,37 @@ function deleteProject(projectId) {
   }
   db.exec('BEGIN IMMEDIATE');
   try {
+    const queue = db.prepare('INSERT OR IGNORE INTO file_cleanup_queue (file_path,created_at) VALUES (?,?)');
+    for (const file of new Set(files)) queue.run(path.relative(dataDir, file), now());
     db.prepare('DELETE FROM projects WHERE id=?').run(projectId);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
-  for (const file of new Set(files)) {
-    try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  drainFileCleanupQueue();
+}
+function drainFileCleanupQueue() {
+  const remove = db.prepare('DELETE FROM file_cleanup_queue WHERE file_path=?');
+  for (const row of db.prepare('SELECT file_path FROM file_cleanup_queue').all()) {
+    const file = path.resolve(dataDir, row.file_path);
+    if (!file.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`) && !file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) continue;
+    try { fs.unlinkSync(file); remove.run(row.file_path); }
+    catch (error) { if (error.code === 'ENOENT') remove.run(row.file_path); }
+  }
+}
+function reconcilePendingRecordings() {
+  const pending = db.prepare('SELECT file_path FROM pending_recordings').all();
+  const isReferenced = db.prepare('SELECT 1 FROM meeting_recordings WHERE file_path=?');
+  for (const row of pending) {
+    const referenced = isReferenced.get(row.file_path);
+    const file = path.resolve(dataDir, row.file_path);
+    if (!file.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`)) continue;
+    if (!referenced) {
+      try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') continue; }
+      try { fs.unlinkSync(`${file}.tmp`); } catch (error) { if (error.code !== 'ENOENT') continue; }
+    }
+    db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(row.file_path);
   }
 }
 function meetingById(meetingId) {
@@ -174,50 +209,95 @@ function meetingDetail(meetingId) {
 }
 function clearRecordingChunks(meetingId) {
   const rows = db.prepare('SELECT file_path FROM recording_chunks WHERE meeting_id=?').all(meetingId);
-  db.prepare('DELETE FROM recording_chunks WHERE meeting_id=?').run(meetingId);
-  for (const row of rows) {
-    const file = path.resolve(dataDir, row.file_path);
-    if (file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) {
-      try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const queue = db.prepare('INSERT OR IGNORE INTO file_cleanup_queue (file_path,created_at) VALUES (?,?)');
+    for (const row of rows) {
+      const file = path.resolve(dataDir, row.file_path);
+      if (file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) queue.run(path.relative(dataDir, file), now());
     }
+    db.prepare('DELETE FROM recording_chunks WHERE meeting_id=?').run(meetingId);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  drainFileCleanupQueue();
+}
+async function streamChunkFiles(rows, outputPath) {
+  const output = createWriteStream(outputPath, { flags: 'wx', mode: 0o600 });
+  try {
+    for (const row of rows) {
+      const file = path.resolve(dataDir, row.file_path);
+      if (!file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) fail(500, 'Stored partial audio path is invalid.', 'storage_error');
+      let stat;
+      try { stat = fs.statSync(file); } catch (error) { if (error.code === 'ENOENT') fail(409, 'A saved recording chunk is missing; remaining chunks were preserved.', 'recording_chunk_missing'); throw error; }
+      if (stat.size !== row.byte_length) fail(409, 'A saved recording chunk is incomplete; chunks were preserved.', 'recording_chunk_incomplete');
+      for await (const buffer of fs.createReadStream(file)) {
+        await new Promise((resolve, reject) => output.write(buffer, (error) => error ? reject(error) : resolve()));
+      }
+    }
+    output.end();
+    await finished(output);
+  } catch (error) {
+    output.destroy();
+    await finished(output).catch(() => {});
+    try { fs.unlinkSync(outputPath); } catch {}
+    throw error;
   }
 }
-function recoverRecordingChunks(meetingId) {
+const recordingCommitPromises = new Map();
+function saveChunksAsRecording(meetingId, recordingId, offsetMs, durationMs) {
+  const key = `${meetingId}:${recordingId}`;
+  const inProgress = recordingCommitPromises.get(key);
+  if (inProgress) return inProgress;
+  const work = saveChunksAsRecordingOnce(meetingId, recordingId, offsetMs, durationMs);
+  recordingCommitPromises.set(key, work);
+  return work.finally(() => { if (recordingCommitPromises.get(key) === work) recordingCommitPromises.delete(key); });
+}
+async function saveChunksAsRecordingOnce(meetingId, recordingId, offsetMs, durationMs) {
+  const existing = db.prepare('SELECT * FROM meeting_recordings WHERE id=?').get(recordingId);
+  if (existing) {
+    if (existing.meeting_id !== meetingId) fail(409, 'Recording id is already in use.', 'recording_id_conflict');
+    clearRecordingChunks(meetingId);
+    return { id:existing.id,url:`/api/recordings/${existing.id}/audio`,type:existing.content_type,bytes:existing.byte_length,offsetMs:existing.offset_ms,durationMs:existing.duration_ms,createdAt:existing.created_at };
+  }
   const rows = db.prepare('SELECT * FROM recording_chunks WHERE meeting_id=? ORDER BY chunk_index').all(meetingId);
   if (!rows.length) return null;
   if (rows.some((row, index) => row.chunk_index !== index || row.content_type !== rows[0].content_type)) {
     fail(409, 'Saved recording chunks are incomplete or inconsistent; they were preserved for recovery.', 'recording_chunks_inconsistent');
   }
-  const chunks = rows.map((row) => {
-    const file = path.resolve(dataDir, row.file_path);
-    if (!file.startsWith(`${path.join(dataDir, 'audio-partials')}${path.sep}`)) fail(500, 'Stored partial audio path is invalid.', 'storage_error');
-    let bytes;
-    try { bytes = fs.readFileSync(file); } catch (error) {
-      if (error.code === 'ENOENT') fail(409, 'A saved recording chunk is missing; remaining chunks were preserved.', 'recording_chunk_missing');
-      throw error;
-    }
-    if (bytes.length !== row.byte_length) fail(409, 'A saved recording chunk is incomplete; chunks were preserved.', 'recording_chunk_incomplete');
-    return bytes;
-  });
-  const body = Buffer.concat(chunks);
   const rawType = rows[0].content_type;
-  const offsetMs = Math.max(0,Number(rows[0].session_offset_ms)||0);
-  const lastTimestamp = rows.reduce((last,row)=>Math.max(last,Number(row.timestamp_ms)||0),offsetMs);
-  const durationMs = Math.max(0,lastTimestamp-offsetMs);
+  offsetMs = Math.max(0, Number(offsetMs ?? rows[0].session_offset_ms) || 0);
+  durationMs = Math.max(0, Number(durationMs) || 0);
   const extensions = { 'audio/webm':'webm', 'audio/ogg':'ogg', 'audio/mp4':'m4a', 'audio/mpeg':'mp3', 'audio/wav':'wav', 'audio/x-wav':'wav', 'application/octet-stream':'bin' };
   const ext = extensions[rawType];
   if (!ext) fail(415, 'Saved partial audio type is not supported.', 'unsupported_audio_type');
-  const recordingId=id(),filename = `${recordingId}.${ext}`;
+  const filename = `${recordingId}.${ext}`;
   const audioPath = path.join(dataDir, 'audio', filename);
   const tempPath = `${audioPath}.tmp`;
-  fs.writeFileSync(tempPath, body, { flag: 'wx', mode: 0o600 });
-  fs.renameSync(tempPath, audioPath);
+  const relativePath = path.join('audio', filename);
+  db.prepare('INSERT INTO pending_recordings (file_path,created_at) VALUES (?,?)').run(relativePath, now());
+  try { await streamChunkFiles(rows, tempPath); fs.renameSync(tempPath, audioPath); }
+  catch (error) { try { fs.unlinkSync(tempPath); } catch {} try { db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); } catch {} throw error; }
   const stamp=now();
-  db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)')
-    .run(recordingId,meetingId,path.join('audio',filename),rawType,body.length,offsetMs,durationMs,stamp);
+  try {
+    db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run(recordingId,meetingId,relativePath,rawType,rows.reduce((sum,row)=>sum+row.byte_length,0),offsetMs,durationMs,stamp);
+  } catch (error) { try { fs.unlinkSync(audioPath); db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); } catch {} throw error; }
+  try { db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); } catch {}
   db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp,meetingId);
   clearRecordingChunks(meetingId);
-  return { id:recordingId,url:`/api/recordings/${recordingId}/audio`,type:rawType,bytes:body.length };
+  return { id:recordingId,url:`/api/recordings/${recordingId}/audio`,type:rawType,bytes:rows.reduce((sum,row)=>sum+row.byte_length,0),offsetMs,durationMs,createdAt:stamp };
+}
+async function recoverRecordingChunks(meetingId) {
+  const rows = db.prepare('SELECT * FROM recording_chunks WHERE meeting_id=? ORDER BY chunk_index').all(meetingId);
+  if (!rows.length) return null;
+  const offsetMs = Math.max(0, Number(rows[0].session_offset_ms) || 0);
+  const lastTimestamp = rows.reduce((last,row)=>Math.max(last,Number(row.timestamp_ms)||0),offsetMs);
+  const previousTimestamp = rows.length > 1 ? Number(rows.at(-2).timestamp_ms) : offsetMs;
+  const finalInterval = Number.isFinite(previousTimestamp) && lastTimestamp > previousTimestamp ? lastTimestamp - previousTimestamp : 1000;
+  return saveChunksAsRecording(meetingId, id(), offsetMs, Math.max(0,lastTimestamp-offsetMs+Math.min(finalInterval,1500)));
 }
 
 function staticFile(req, res, pathname) {
@@ -305,7 +385,7 @@ async function handle(req, res) {
   if (method === 'POST' && match) {
     const meetingId = decodeURIComponent(match[1]);
     const meeting = meetingById(meetingId);
-    recoverRecordingChunks(meetingId);
+    await recoverRecordingChunks(meetingId);
     db.prepare("UPDATE meetings SET status='review',ends_at=?,updated_at=? WHERE id=?").run(now(), now(), meetingId);
     return success(res, { meeting: mapMeeting(meetingById(meetingId)) });
   }
@@ -410,6 +490,19 @@ async function handle(req, res) {
     return success(res, { task: mapTask(getTask(taskId)) });
   }
 
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/audio-chunks\/commit$/);
+  if (match && method === 'POST') {
+    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
+    if (meeting.status === 'completed') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
+    const recordingId = String(req.headers['x-recording-id'] || '');
+    if (!/^[a-zA-Z0-9-]{1,100}$/.test(recordingId)) fail(400, 'Recording id is invalid.', 'invalid_recording_id');
+    const offsetMs = Number(req.headers['x-recording-offset-ms'] || 0);
+    const durationMs = Number(req.headers['x-recording-duration-ms'] || 0);
+    if (!Number.isSafeInteger(offsetMs) || offsetMs < 0 || !Number.isSafeInteger(durationMs) || durationMs < 0) fail(400, 'Recording timing is invalid.', 'invalid_recording_timing');
+    const recording = await saveChunksAsRecording(meetingId, recordingId, offsetMs, durationMs);
+    if (!recording) fail(409, 'No saved recording chunks are available.', 'recording_chunks_missing');
+    return success(res, { recording }, 201);
+  }
   match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/audio-chunks$/);
   if (match && method === 'POST') {
     const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
@@ -452,12 +545,18 @@ async function handle(req, res) {
     if(existing){if(existing.meeting_id!==meetingId)fail(409,'Recording id is already in use.','recording_id_conflict');clearRecordingChunks(meetingId);return success(res,{recording:{id:existing.id,url:`/api/recordings/${existing.id}/audio`,type:existing.content_type,bytes:existing.byte_length,offsetMs:existing.offset_ms,durationMs:existing.duration_ms,createdAt:existing.created_at}},200);}
     const filename = `${recordingId}.${ext}`;
     const audioDir = path.join(dataDir, 'audio');
-    fs.writeFileSync(path.join(audioDir, filename), body, { flag: 'wx', mode: 0o600 });
     const relativePath = path.join('audio', filename);
+    const audioPath = path.join(audioDir, filename);
+    db.prepare('INSERT INTO pending_recordings (file_path,created_at) VALUES (?,?)').run(relativePath, now());
+    try { fs.writeFileSync(audioPath, body, { flag: 'wx', mode: 0o600 }); }
+    catch (error) { db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); throw error; }
     const offsetMs = Math.max(0, Number(req.headers['x-recording-offset-ms']) || 0);
     const durationMs = Math.max(0, Number(req.headers['x-recording-duration-ms']) || 0);
     const stamp = now();
-    db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)').run(recordingId, meetingId, relativePath, rawType, body.length, offsetMs, durationMs, stamp);
+    try {
+      db.prepare('INSERT INTO meeting_recordings (id,meeting_id,file_path,content_type,byte_length,offset_ms,duration_ms,created_at) VALUES (?,?,?,?,?,?,?,?)').run(recordingId, meetingId, relativePath, rawType, body.length, offsetMs, durationMs, stamp);
+    } catch (error) { try { fs.unlinkSync(audioPath); db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); } catch {} throw error; }
+    try { db.prepare('DELETE FROM pending_recordings WHERE file_path=?').run(relativePath); } catch {}
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, meetingId);
     clearRecordingChunks(meetingId);
     return success(res, { recording: { id:recordingId, url:`/api/recordings/${recordingId}/audio`, type:rawType, bytes:body.length, offsetMs, durationMs, createdAt:stamp } }, 201);
@@ -500,6 +599,8 @@ const server = http.createServer((req, res) => {
   });
 });
 
+drainFileCleanupQueue();
+reconcilePendingRecordings();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
 });
