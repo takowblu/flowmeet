@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>語音辨識測試</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0; padding: 16px; max-width: 640px; }
+  h1 { font-size: 20px; } h2 { font-size: 17px; margin-top: 24px; }
+  button, select, a.button { font: inherit; min-height: 44px; padding: 0 16px; margin: 4px 4px 4px 0; }
+  #status { font-weight: 600; }
+  .meta { font-size: 13px; opacity: .7; }
+  .check { color: #c2410c; }
+  pre { white-space: pre-wrap; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>語音辨識測試（Whisper small）</h1>
+<p class="meta">錄音與辨識都在這支手機上完成，不會上傳。第一次需連網下載模型（約 250 MB），建議用 Wi-Fi。</p>
+
+<label>執行緒
+  <select id="threads"><option>1</option><option selected>2</option><option>4</option></select>
+</label>
+<button id="load">1. 載入模型</button>
+<p id="status">尚未載入</p>
+
+<button id="start" disabled>2. 開始錄音</button>
+<button id="stop" disabled>停止</button>
+<p><label>或用音檔測試 <input id="file" type="file" accept="audio/*" disabled></label></p>
+<p id="stats" class="meta"></p>
+
+<h2>逐字稿</h2>
+<div id="transcript"></div>
+
+<h2>錄音</h2>
+<button id="save">下載上次錄音</button>
+<p id="recording-info" class="meta"></p>
+
+<h2>測試紀錄</h2>
+<button id="copy">複製測試結果</button>
+<button id="clear">清除紀錄</button>
+<pre id="log"></pre>
+
+<script src="app.js"></script>
+</body>
+</html>
