@@ -96,7 +96,7 @@ start_companion() {
   fi
   FLOWMEET_PACKAGED_HELPER="$APP_PATH/Contents/Resources/Bin/flowmeet-whisper-live" \
   FLOWMEET_PACKAGED_MODEL="$DATA_DIR/models/ggml-base-q5_1.bin" \
-  FLOWMEET_APP_LIB="$APP_PATH/Contents/Resources/app/lib" \
+  FLOWMEET_APP_LIB="$(cd "$APP_PATH/Contents/Resources/app/lib" && pwd)" \
     "$NODE" -e '
       const { spawn } = require("node:child_process");
       const { encodeFrame, decodeFrames } = require(process.env.FLOWMEET_APP_LIB + "/live-whisper-protocol.js");
