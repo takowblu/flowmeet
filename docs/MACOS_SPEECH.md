@@ -24,6 +24,18 @@ Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper do
 
 The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Live capture continues to use the existing browser path.
 
+## Persistent live helper build
+
+`native/live-whisper` contains a framed-stdin/stdout helper linked to whisper.cpp 1.7.6 at immutable commit `a8d002cfd879315632a579e73f0148d06959de36`. Build it on macOS with Xcode Command Line Tools, CMake 3.20 or newer, and network access to fetch that source revision:
+
+```sh
+npm run build:live-whisper
+```
+
+The build does not download or include model weights. It produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected, that inference is faster, or that power use is lower.
+
+The helper process loads one model and then accepts bounded binary frames. Each frame starts with a one-byte type and a four-byte little-endian payload length. `start` (type 1) contains a one-byte UTF-8 locale length, locale bytes, a two-byte little-endian prompt length, and prompt bytes. `audio` (type 2) contains an eight-byte little-endian elapsed-millisecond value and up to 16,000 little-endian Float32 samples. `stop` (type 3) and `cancel` (type 4) have empty payloads. Its output uses event types 128–133 and UTF-8 JSON payloads for ready, partial, final, completion, cancellation, and errors. Input frames over the hard size cap fail closed. The current Node app does not launch this helper yet; native live capability remains unavailable until the authenticated same-origin session bridge and browser provider adapter are integrated and verified.
+
 ## Validation
 
 Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, Apple Silicon, energy readings and failure cases.
