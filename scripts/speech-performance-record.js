@@ -3,6 +3,19 @@
 const fs = require('node:fs');
 const { summarizeRuns } = require('./speech-benchmark.js');
 
+const resourceMetricValidators = {
+  cpuUserMs: value => Number.isFinite(value) && value >= 0,
+  cpuSystemMs: value => Number.isFinite(value) && value >= 0,
+  cpuTimeMs: value => Number.isFinite(value) && value >= 0,
+  cpuCoreEquivalentUtilizationPercent: value => Number.isFinite(value) && value >= 0,
+  cpuCapacitySharePercent: value => Number.isFinite(value) && value >= 0 && value <= 100,
+  gpuCommandBufferTimeMs: value => Number.isFinite(value) && value >= 0,
+  gpuHelperBusyTimePercent: value => Number.isFinite(value) && value >= 0,
+};
+const prohibitedMetricKeys = new Set([
+  'batteryPercent', 'battery', 'batteryDischarge', 'powerSource', 'power', 'watts', 'wattHours', 'energy', 'thermalState',
+]);
+
 function parseArgs(args) {
   const values = {};
   for (let i = 0; i < args.length; i += 2) {
@@ -17,36 +30,46 @@ function parseArgs(args) {
   return values;
 }
 
-function optional(value, validate) {
-  if (value === undefined || value === null) return null;
-  if (!validate(value)) throw new TypeError('optional performance metric has an invalid value');
-  return value;
-}
-
-function createRecord({ host = { platform: process.platform, arch: process.arch, release: require('node:os').release() }, engine, model, results, metrics = {} }) {
+function createRecord({ host = { platform: process.platform, arch: process.arch, release: require('node:os').release() }, engine, model, results, metrics }) {
   if (!engine || !model) throw new TypeError('engine and model are required');
   if (!host || !['platform', 'arch', 'release'].every(key => typeof host[key] === 'string' && host[key])) {
     throw new TypeError('host platform, architecture and release are required');
   }
   if (!Array.isArray(results) || results.length === 0) throw new TypeError('at least one benchmark result is required');
+  if (metrics !== undefined) {
+    const keys = metrics && typeof metrics === 'object' ? Object.keys(metrics) : [];
+    if (keys.some(key => prohibitedMetricKeys.has(key))) {
+      throw new TypeError('legacy power or battery metrics are not supported');
+    }
+    throw new TypeError('CPU/GPU metrics must be supplied per result row');
+  }
   for (const row of results) {
     for (const key of ['rtf', 'latencyMs', 'cer']) {
       if (!Number.isFinite(row?.[key]) || row[key] < 0) throw new TypeError(`each result needs a non-negative ${key}`);
     }
+    if (row && typeof row === 'object') {
+      if (Object.keys(row).some(key => prohibitedMetricKeys.has(key))) {
+        throw new TypeError('power and battery fields are not supported');
+      }
+      for (const [key, validate] of Object.entries(resourceMetricValidators)) {
+        const value = row[key];
+        if (value !== undefined && value !== null && !validate(value)) {
+          throw new TypeError(`${key} has an invalid value`);
+        }
+      }
+    }
   }
+  const resourceMetrics = Object.fromEntries(Object.keys(resourceMetricValidators).map(key => {
+    const values = results.map(row => row?.[key]).filter(value => value !== undefined && value !== null);
+    return [key, values.length ? summarizeRuns(values) : null];
+  }));
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     recordedAt: new Date().toISOString(),
     device: { platform: host.platform, arch: host.arch, release: host.release },
     engine, model,
     summary: Object.fromEntries(['rtf', 'latencyMs', 'cer'].map(key => [key, summarizeRuns(results.map(row => row[key]))])),
-    metrics: {
-      cpuPercent: optional(metrics.cpuPercent, value => Number.isFinite(value) && value >= 0 && value <= 100),
-      gpuPercent: optional(metrics.gpuPercent, value => Number.isFinite(value) && value >= 0 && value <= 100),
-      batteryPercent: optional(metrics.batteryPercent, value => Number.isFinite(value) && value >= 0 && value <= 100),
-      thermalState: optional(metrics.thermalState, value => ['nominal', 'fair', 'serious', 'critical'].includes(value)),
-      powerSource: optional(metrics.powerSource, value => ['ac', 'battery', 'unknown'].includes(value)),
-    },
+    metrics: resourceMetrics,
     results,
   };
 }
