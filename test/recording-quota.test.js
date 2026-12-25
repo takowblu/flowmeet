@@ -40,7 +40,7 @@ function recording({ hostname = 'example.github.io', failures = [], request = as
     },
     db, saved, request, downloads, warnings
   };
-  vm.runInNewContext(source.replace("  render();\n  void api('/api/speech/capabilities').then(({speech})=>{state.nativeWhisperAvailable=!!speech?.engines?.whisperNative?.available;if(state.route?.page==='meeting')renderMeeting(state.route);}).catch(()=>{});\n  void resumePendingAsr();", `
+  vm.runInNewContext(source.replace("  render();\n  void api('/api/speech/capabilities').then(({speech})=>{state.nativeWhisperAvailable=!!speech?.engines?.whisperNative?.available;state.nativeLiveStreamingAvailable=!!speech?.engines?.whisperNative?.liveStreaming?.available;if(state.route?.page==='meeting')renderMeeting(state.route);}).catch(()=>{});\n  void resumePendingAsr();", `
     openRecordingDB = async () => db;
     localAllRecordingChunks = async () => saved.slice();
     localAll = async name => name === 'meetings' ? [state.meeting] : [];

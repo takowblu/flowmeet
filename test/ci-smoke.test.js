@@ -72,7 +72,30 @@ test('reports macOS speech capabilities without claiming an unavailable native b
   assert.deepEqual(speech.supportedLocales, []);
   assert.equal(speech.engines.speechAnalyzer.available, false);
   assert.equal(speech.engines.whisperNative.available, false);
-  assert.deepEqual(speech.engines.whisperNative.liveStreaming, { available: false, reason: 'native_live_helper_unavailable' });
+  assert.equal(speech.engines.whisperNative.liveStreaming.available, false);
+  assert.equal(speech.engines.whisperNative.liveStreaming.reason, 'native_live_helper_or_model_missing');
+});
+
+test('native live session endpoints bind local Host, Origin and startup token', async () => {
+  const tokenResponse = await fetch(`${baseUrl}/api/live/token`);
+  assert.equal(tokenResponse.status, 200);
+  const { token } = await tokenResponse.json();
+  assert.equal(typeof token, 'string');
+  const bootstrapResponse = await fetch(`${baseUrl}/api/bootstrap`);
+  const { projects } = await bootstrapResponse.json();
+  const meetingResponse = await fetch(`${baseUrl}/api/meetings`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ projectId:projects[0].id, title:'Live bridge security test' }) });
+  const { meeting } = await meetingResponse.json();
+  await fetch(`${baseUrl}/api/meetings/${meeting.id}`, { method:'PATCH', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ status:'live' }) });
+  const payload = JSON.stringify({ sessionId:'unauthorized-live', meetingId:meeting.id, recordingId:'recording-live' });
+  const crossOriginToken = await fetch(`${baseUrl}/api/live/token`, { headers:{ origin:'http://example.test' } });
+  assert.equal(crossOriginToken.status, 403);
+  const missingOrigin = await fetch(`${baseUrl}/api/live/sessions`, { method:'POST', headers:{ 'content-type':'application/json', 'x-flowmeet-live-token':token }, body:payload });
+  assert.equal(missingOrigin.status, 403);
+  const wrongToken = await fetch(`${baseUrl}/api/live/sessions`, { method:'POST', headers:{ origin:baseUrl, 'content-type':'application/json', 'x-flowmeet-live-token':'wrong' }, body:payload });
+  assert.equal(wrongToken.status, 403);
+  const missingModel = await fetch(`${baseUrl}/api/live/sessions`, { method:'POST', headers:{ origin:baseUrl, 'content-type':'application/json', 'x-flowmeet-live-token':token }, body:payload });
+  assert.equal(missingModel.status, 503);
+  assert.equal((await missingModel.json()).error.code, 'engine_unavailable');
 });
 
 test('starts with a usable workspace payload', async () => {
@@ -131,6 +154,17 @@ test('commits uploaded recording chunks into one playable and retry-safe recordi
   const detail = await detailResponse.json();
   assert.equal(detail.meeting.recordings.filter((item) => item.id === recordingId).length, 1);
   assert.equal(detail.meeting.audioRecovery.chunks, 0);
+});
+
+test('native live sessions reject a recording id owned by a different meeting', async () => {
+  const token = (await (await fetch(`${baseUrl}/api/live/token`)).json()).token;
+  const bootstrap = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+  const response = await fetch(`${baseUrl}/api/meetings`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ projectId:bootstrap.projects[0].id, title:'Live recording ownership test' }) });
+  const { meeting } = await response.json();
+  await fetch(`${baseUrl}/api/meetings/${meeting.id}`, { method:'PATCH', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ status:'live' }) });
+  const attempt = await fetch(`${baseUrl}/api/live/sessions`, { method:'POST', headers:{ origin:baseUrl, 'content-type':'application/json', 'x-flowmeet-live-token':token }, body:JSON.stringify({ sessionId:'cross-meeting-live', meetingId:meeting.id, recordingId:'issue-one-recording' }) });
+  assert.equal(attempt.status, 409);
+  assert.equal((await attempt.json()).error.code, 'recording_meeting_mismatch');
 });
 
 test('handles concurrent retries of the same chunk commit idempotently', async () => {

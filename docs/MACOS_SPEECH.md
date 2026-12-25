@@ -34,7 +34,19 @@ npm run build:live-whisper
 
 The build does not download or include model weights. It produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected, that inference is faster, or that power use is lower.
 
-The helper process loads one model and then accepts bounded binary frames. Each frame starts with a one-byte type and a four-byte little-endian payload length. `start` (type 1) contains a one-byte UTF-8 locale length, locale bytes, a two-byte little-endian prompt length, and prompt bytes. `audio` (type 2) contains an eight-byte little-endian elapsed-millisecond value and up to 16,000 little-endian Float32 samples. `stop` (type 3) and `cancel` (type 4) have empty payloads. Its output uses event types 128–133 and UTF-8 JSON payloads for ready, partial, final, completion, cancellation, and errors. Input frames over the hard size cap fail closed. The current Node app does not launch this helper yet; native live capability remains unavailable until the authenticated same-origin session bridge and browser provider adapter are integrated and verified.
+The helper process loads one model and then accepts bounded binary frames. Each frame starts with a one-byte type and a four-byte little-endian payload length. `start` (type 1) contains a one-byte UTF-8 locale length, locale bytes, a two-byte little-endian prompt length, and prompt bytes. `audio` (type 2) contains an eight-byte little-endian elapsed-millisecond value and up to 16,000 little-endian Float32 samples. `stop` (type 3) and `cancel` (type 4) have empty payloads. Its output uses event types 128–133 and UTF-8 JSON payloads for ready, partial, final, completion, cancellation, and errors. Input frames over the hard size cap fail closed.
+
+The local Node service launches one persistent helper when the first native live session starts. It exposes same-origin session, audio, stop, cancel, and event-stream routes protected by a random process-start token plus strict loopback Host and Origin checks. Audio and event queues have fixed limits; overflow reports a recognition error while the independent MediaRecorder path continues saving recording chunks. Stop waits for the final helper event. Cancel terminates the helper because whisper.cpp's synchronous decode cannot read a cancellation frame while inference is running; the service sends SIGTERM and escalates to SIGKILL if needed. Starting another session waits for the old process to exit.
+
+`liveStreaming.available` stays false unless an executable helper and local model file both exist. Configure them with:
+
+```sh
+FLOWMEET_WHISPER_LIVE_HELPER="$PWD/build/live-whisper/flowmeet-whisper-live" \
+FLOWMEET_WHISPER_MODEL=/absolute/path/to/ggml-model.bin \
+node server.js
+```
+
+The provider rebases meeting offsets to a zero-based helper session timeline, then adds the base offset back to final segment timestamps. App wiring, mocked protocol/session tests, loopback auth tests, cancellation, timeout, backpressure, and recording-path regressions pass. A real-model recognition session has not been run on hardware; accuracy, Metal selection, power, and Apple Silicon results remain pending.
 
 ## Validation
 

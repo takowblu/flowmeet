@@ -1,0 +1,96 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { createLiveWhisperSessionManager } = require('../lib/live-whisper-session-manager');
+const { encodeFrame, decodeFrames } = require('../lib/live-whisper-protocol');
+
+function eventFrame(type, value = {}) {
+  const names = { ready:128, partial:129, final:130, complete:131, error:132, cancelled:133 };
+  const payload = Buffer.from(JSON.stringify(value));
+  const header = Buffer.alloc(5); header[0] = names[type]; header.writeUInt32LE(payload.length, 1);
+  return Buffer.concat([header, payload]);
+}
+
+function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = false, hangOnKill = false } = {}) {
+  const child = new EventEmitter();
+  child.exitCode = null; child.killed = false;
+  child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  child.stdin = new EventEmitter(); child.stdin.destroyed = false; child.frames = [];
+  child.stdin.write = (frame, callback) => {
+    child.frames.push(Buffer.from(frame));
+    const parsed = decodeFrames(frame).frames[0];
+    if (parsed?.type === 'start' && !suppressReady) queueMicrotask(() => child.stdout.emit('data', eventFrame('ready', { engine: 'fake' })));
+    if (parsed?.type === 'stop' && !ignoreStop) queueMicrotask(() => child.stdout.emit('data', Buffer.concat([eventFrame('final', { timestampMs: 0, endMs: 500, text: 'final' }), eventFrame('complete')])));
+    if (!holdWrites) queueMicrotask(() => callback?.());
+    return true;
+  };
+  child.kill = (signal) => { child.killed = true; child.lastSignal = signal; if (!hangOnKill) { child.exitCode = signal === 'SIGKILL' ? 137 : 143; queueMicrotask(() => child.emit('exit', child.exitCode, signal)); } return true; };
+  return child;
+}
+
+function configured(t, options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-live-test-'));
+  const helperPath = path.join(dir, 'helper'), modelPath = path.join(dir, 'model');
+  fs.writeFileSync(helperPath, 'helper'); fs.chmodSync(helperPath, 0o755); fs.writeFileSync(modelPath, 'model');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const children = [];
+  const manager = createLiveWhisperSessionManager({ helperPath, modelPath, spawnProcess: () => { const child = fakeChild(options); children.push(child); return child; }, readyTimeoutMs: 500, stopTimeoutMs: 500, cancelGraceMs: 5, ...options });
+  return { manager, children };
+}
+
+test('native manager rebases meeting elapsed time to helper session time and awaits final stop', async (t) => {
+  const { manager, children } = configured(t);
+  assert.equal(manager.capability().available, true);
+  await manager.start({ sessionId: 's1', baseOffsetMs: 8700 });
+  manager.pushAudio('s1', { samples: new Float32Array(160), elapsedMs: 9700 });
+  const audio = children[0].frames.map((frame) => decodeFrames(frame).frames[0]).find((frame) => frame?.type === 'audio');
+  assert.equal(audio.elapsedMs, 1000);
+  assert.equal(await manager.stop('s1'), true);
+  assert.ok(manager.getSession('s1').history.some((event) => event.type === 'complete'));
+  manager.close();
+});
+
+test('native manager reports bounded queue overflow and cancels helper while caller can keep recording', async (t) => {
+  const { manager, children } = configured(t, { holdWrites: true, maxQueueBytes: 24 });
+  await manager.start({ sessionId: 's2' });
+  assert.throws(() => manager.pushAudio('s2', { samples: new Float32Array(8), elapsedMs: 0 }), { code: 'live_queue_overflow' });
+  assert.equal(children[0].killed, true);
+  assert.equal(manager.getSession('s2').history.at(-1).type, 'error');
+  manager.close();
+});
+
+test('cancel during synchronous inference makes late helper output terminally irrelevant', async (t) => {
+  const { manager, children } = configured(t);
+  await manager.start({ sessionId: 's3' });
+  assert.equal(manager.cancel('s3'), true);
+  assert.equal(children[0].lastSignal, 'SIGTERM');
+  children[0].stdout.emit('data', eventFrame('final', { timestampMs: 0, endMs: 10, text: 'late' }));
+  assert.equal(manager.getSession('s3').history.at(-1).type, 'cancelled');
+  manager.close();
+});
+
+test('manager waits for the killed helper to exit before allowing a replacement', async (t) => {
+  const { manager, children } = configured(t, { hangOnKill:true, cancelGraceMs:5 });
+  await manager.start({ sessionId:'restart-one' });
+  manager.cancel('restart-one');
+  await assert.rejects(manager.start({ sessionId:'restart-two' }), { code:'helper_restart_pending' });
+  assert.equal(children.length, 1);
+  manager.close();
+});
+
+test('manager times out a helper that never becomes ready and terminates it', async (t) => {
+  const { manager, children } = configured(t, { suppressReady:true, readyTimeoutMs:15 });
+  await assert.rejects(manager.start({ sessionId:'timeout' }), { code:'helper_start_timeout' });
+  assert.equal(children[0].lastSignal, 'SIGTERM');
+});
+
+test('manager bounds stop wait when synchronous inference never returns', async (t) => {
+  const { manager, children } = configured(t, { ignoreStop:true, stopTimeoutMs:15 });
+  await manager.start({ sessionId:'stalled-stop' });
+  await assert.rejects(manager.stop('stalled-stop'), { code:'helper_stop_timeout' });
+  assert.equal(children[0].lastSignal, 'SIGTERM');
+  manager.close();
+});
