@@ -1,0 +1,78 @@
+{
+  "source": "JacobLinCool/common_voice_19_0_zh-TW, test split, CC0-1.0",
+  "version": "19.0",
+  "records": [
+    {
+      "file": "000.mp3",
+      "reference": "在家也可以刷卡",
+      "bytes": 16990,
+      "sha256": "10a2d00f8e7945fd75bba23e59f55c919b86da4785098139c267ca523e586d6c"
+    },
+    {
+      "file": "001.mp3",
+      "reference": "我們的人口結構急速老化",
+      "bytes": 28438,
+      "sha256": "21126ccf4b9e75439f903e4f3b4756678632e8e33a85f7c3bdc37f3505eda212"
+    },
+    {
+      "file": "002.mp3",
+      "reference": "新店端",
+      "bytes": 19485,
+      "sha256": "b1b66773a18a33a560029f724e40290430efaf6090cee4ec7c5cb7ddf02b67db"
+    },
+    {
+      "file": "003.mp3",
+      "reference": "則正確的說明了星球的大小",
+      "bytes": 30598,
+      "sha256": "867066979b8c330bafbf04f7b554e223413efb5d95f2a5bcd51e0a4f1e926395"
+    },
+    {
+      "file": "004.mp3",
+      "reference": "開源服務",
+      "bytes": 18070,
+      "sha256": "9b384d6293b326a81fe123ccf83b883656d8b69328e829bf9824958462378024"
+    },
+    {
+      "file": "005.mp3",
+      "reference": "松楓橋",
+      "bytes": 20230,
+      "sha256": "758392ac2add8e6e1aa282dd50c684045ca2ff06e52fd0c52c12ef4335bef398"
+    },
+    {
+      "file": "006.mp3",
+      "reference": "土地認養案例",
+      "bytes": 22174,
+      "sha256": "67432ec82ea3fe79ddf5220dcf1890bf452166d3b70d3ee5f33f888f842323c4"
+    },
+    {
+      "file": "007.mp3",
+      "reference": "雖然我沒有辦法",
+      "bytes": 31725,
+      "sha256": "59e761fa5f60a4869f0e9ed0b1e26e60dc31b19c524e50df41252068302c7e19"
+    },
+    {
+      "file": "008.mp3",
+      "reference": "不過太晚發現",
+      "bytes": 21213,
+      "sha256": "0c0b7f850bf1e80d85c98495a2ffc8a265577bbcb83f42d51315821f2f8c8a75"
+    },
+    {
+      "file": "009.mp3",
+      "reference": "華頓商學院最受歡迎的談判課",
+      "bytes": 31797,
+      "sha256": "f502079a930e39cc3ffeae851a96f4298dc456c5f4ae9b7d8bca64ca05d1a21b"
+    },
+    {
+      "file": "010.mp3",
+      "reference": "旗六公路",
+      "bytes": 18934,
+      "sha256": "1c4fcfa02d4c72ef5f69403fa77a55c2ab91c9c158f93fb2dbba1b2fe31a0af1"
+    },
+    {
+      "file": "011.mp3",
+      "reference": "你等我模擬",
+      "bytes": 19701,
+      "sha256": "76ee7ad52cc848d9c83ea4b2c4d6f4896f962434cd45ef2f33af546a037788c5"
+    }
+  ]
+}
