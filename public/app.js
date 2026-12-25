@@ -490,7 +490,7 @@
       for(let index=0;index<recordings.length;index++){
         if(state.meeting?.id!==meetingId)break;
         state.transcriptionMessage=`原生本機辨識 ${index+1}/${recordings.length}…`;renderMeeting(state.route);
-        const result=await api(`/api/meetings/${meetingId}/recordings/${encodeURIComponent(recordings[index].id)}/transcribe`,{method:'POST',body:json({language:'zh'})});
+        const result=await api(`/api/meetings/${meetingId}/recordings/${encodeURIComponent(recordings[index].id)}/transcribe`,{method:'POST',body:json({language:'zh',terms:window.FlowmeetTranscriptionTerms?.readTerms(localStorage,state.meeting.projectId)||[]})});
         if(state.meeting?.id!==meetingId)return;
         const existing=new Set(state.meeting.segments.map(item=>item.id));
         state.meeting.segments.push(...result.segments.filter(item=>!existing.has(item.id)));
@@ -693,7 +693,7 @@
     view.innerHTML = `<div class="page meeting-page">
       <div class="breadcrumb"><a href="#project/${m.projectId}">${escapeHtml(p?.name||'專案')}</a><span>／</span><a href="#meetings">會議</a></div>
       <header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name||'')}　·　${m.participants?.length||0} 位參與者</p>${!recorderActive&&!recorderPaused&&!saveFailed&&!interrupted?`<section class="live-stt-choice" aria-label="即時逐字稿設定"><label for="live-stt-enabled"><input id="live-stt-enabled" type="checkbox" ${liveSttEnabled?'checked':''}><span><strong>啟用即時逐字稿</strong><small>使用本機模型，會增加裝置負擔。</small></span></label><details class="live-stt-details"><summary>首次使用需下載約 760 MB</summary><p>模型會在此裝置執行。關閉即時逐字稿時只錄音；會後仍可手動產生逐字稿。</p></details></section>`:''}</div><div class="header-actions">${actions}</div></header>
-      <section class="meeting-agenda surface-card"><strong>專案辨識詞彙</strong><label class="field"><span class="sr-only">每行一個專有名詞或術語</span><textarea id="transcription-terms" maxlength="12000" placeholder="每行一個專有名詞或術語">${escapeHtml(transcriptionTerms.join('\n'))}</textarea></label><button type="button" class="button button-secondary" data-action="save-transcription-terms">儲存詞彙</button><p class="muted-copy">這些詞彙會保存在此裝置並顯示於會議整理。現行瀏覽器 Whisper 不支援詞彙提示，尚不會影響自動辨識結果。</p></section>
+      <section class="meeting-agenda surface-card"><strong>專案辨識詞彙</strong><label class="field"><span class="sr-only">每行一個專有名詞或術語</span><textarea id="transcription-terms" maxlength="12000" placeholder="每行一個專有名詞或術語">${escapeHtml(transcriptionTerms.join('\n'))}</textarea></label><button type="button" class="button button-secondary" data-action="save-transcription-terms">儲存詞彙</button><p class="muted-copy">詞彙只保存在此裝置。瀏覽器 Whisper 不支援提示；選用原生 Whisper 時會以本機提示詞協助術語辨識，但不保證結果。</p></section>
       ${m.agenda?`<section class="meeting-agenda surface-card"><strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p></section>`:''}
       ${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}
       <div class="recording-toolbar ${recorderActive?'is-recording':''}">

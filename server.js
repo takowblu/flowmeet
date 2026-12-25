@@ -422,7 +422,8 @@ async function handle(req, res) {
     if (!whisperNative.capabilities().available) fail(503, 'Optional native Whisper CLI and model are not configured. Use local Web Whisper or configure the CLI and model.', 'engine_unavailable');
     const body = await readJSON(req), language = body.language === 'zh' || body.language === 'en' ? body.language : 'auto';
     let output;
-    try { output = await whisperNative.transcribeFile(audioPath, { language }); }
+    const terms = Array.isArray(body.terms) ? body.terms.slice(0, 100) : [];
+    try { output = await whisperNative.transcribeFile(audioPath, { language, prompt: terms }); }
     catch (error) { fail(error.code === 'engine_unavailable' ? 503 : 502, error.message, error.code || 'engine_failed'); }
     const createdAt = now(), segments = [];
     const insert = db.prepare('INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,?,?,?)');

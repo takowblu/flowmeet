@@ -10,7 +10,16 @@ test('native Whisper is an optional local UI path and Web Whisper remains availa
   assert.match(source, /state\.nativeWhisperAvailable\?button\('transcribe-native'/);
   assert.match(source, /speech\?\.engines\?\.whisperNative\?\.available/);
   assert.match(source, /transcribe-recordings/);
+  assert.match(source, /terms:window\.FlowmeetTranscriptionTerms\?\.readTerms/);
   assert.match(source, /原生 CLI 為選用設定；目前可用本機 Web Whisper/);
+});
+
+test('native whisper prompt removes duplicates and stays within bounds', () => {
+  const adapter = createWhisperNativeAdapter({ cliPath: '/missing', modelPath: '/missing' });
+  assert.equal(adapter.buildPrompt([' Flowmeet ', 'flowmeet', '客戶專案']), 'Flowmeet, 客戶專案');
+  assert.equal(adapter.buildPrompt(Array.from({ length: 100 }, (_, i) => 't' + i)).split(', ').length, 40);
+  assert.ok(adapter.buildPrompt(['x'.repeat(121), 'y'.repeat(121)]).length <= 1000);
+  assert.equal(adapter.buildPrompt(['ok', 42, '', null]), 'ok');
 });
 
 test('native whisper adapter reports unavailable until CLI and model exist', () => {
@@ -32,6 +41,37 @@ test('native whisper adapter invokes CLI with an argument array and parses timed
     assert.deepEqual(adapter.capabilities(), { available: true, offline: true, reason: null });
     const result = await adapter.transcribeFile(input, { language: 'zh' });
     assert.deepEqual(result, [{ timestampMs: 1200, endMs: 2300, text: '測試文字' }]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('native whisper passes bounded glossary prompt as one CLI argument', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-whisper-prompt-'));
+  try {
+    const cli = path.join(dir, 'whisper-cli');
+    const model = path.join(dir, 'model.bin');
+    const input = path.join(dir, 'meeting.wav');
+    const expected = 'Flowmeet 客戶專案';
+    fs.writeFileSync(model, 'fixture');
+    fs.writeFileSync(input, 'audio');
+    fs.writeFileSync(cli, `#!/bin/sh
+out=""
+found=0
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--prompt" ]; then
+    [ "$2" = "${expected}" ] || exit 18
+    found=1
+    shift 2
+  elif [ "$1" = "-of" ]; then out="$2"; shift 2
+  else shift
+  fi
+done
+[ "$found" -eq 1 ] || exit 19
+printf '{"transcription":[{"timestamps":{"from":"00:00:00.000","to":"00:00:01.000"},"text":"ok"}]}' > "$out.json"
+`);
+    fs.chmodSync(cli, 0o755);
+    const adapter = createWhisperNativeAdapter({ cliPath: cli, modelPath: model });
+    const result = await adapter.transcribeFile(input, { language: 'zh', prompt: [expected] });
+    assert.equal(result[0].text, 'ok');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

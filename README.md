@@ -25,6 +25,8 @@ Keep both files on the Mac. The server checks both paths at startup and only tra
 
 The native CLI and model are not bundled or downloaded by Flowmeet. If either setting is missing, the native action is hidden and Web Whisper remains available. Native transcription is still local and does not fall back to a cloud service. Performance and accuracy depend on the selected model and Mac. No Apple Silicon acceleration or accuracy improvement is claimed until measured on hardware.
 
+Saved project vocabulary is sent as a bounded, local `--prompt` argument to whisper.cpp only. Whisper treats this as a soft textual bias, so spelling is not guaranteed. The browser Web Whisper path remains unchanged because the pinned Transformers.js API does not expose a supported prompt option.
+
 ## 專案結構
 
 - `public/`：GitHub Pages 服務和 Agent 匯出提示詞。
