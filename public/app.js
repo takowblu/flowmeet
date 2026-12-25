@@ -657,6 +657,7 @@
     const p = project(m.projectId), isReview = m.status==='review' || m.status==='completed', pending = m.captures.filter((c)=>c.status==='pending');
     if(state.transcriptionMeetingId!==m.id){state.transcriptionMeetingId=m.id;state.transcriptionMessage='';}
     const hasSavedRecording=!!(m.recordings?.length||m.audio);
+    const transcriptionTerms=FlowmeetTranscriptionTerms.readTerms(localStorage,m.projectId);
     const recorderPaused=m.status==='live'&&state.recorder?.state==='paused', recorderActive=m.status==='live'&&state.recorder?.state==='recording', saveFailed=m.status==='live'&&!!state.pendingAudio, canContinue=m.status==='live'&&!state.recorder&&!state.pendingAudio&&state.canContinueRecording, interrupted=m.status==='live'&&!state.recorder&&!state.pendingAudio&&!canContinue, interruptedChunks=m.recordingChunks||[], interruptedCount=pagesMode?interruptedChunks.length:Number(m.audioRecovery?.chunks||0);
     const actions = (m.status==='scheduled' ? button('start-recording','● 開始錄音',true)+button('finish-text-meeting','以文字記錄完成') : m.status==='live' ? saveFailed ? button('retry-save-recording','重試保存此段',true)+button('finish-meeting','保存後結束會議') : interrupted ? button('recover-recording',interruptedCount?'保存已錄片段並進入整理':'錄音中斷，進入會後整理',true) : recorderPaused ? button('resume-recording','▶ 繼續錄音',true)+button('finish-meeting','保存片段並結束會議') : recorderActive ? button('pause-recording','Ⅱ 暫停錄音')+button('save-recording-segment','保存此段，稍後續錄')+button('finish-meeting','結束會議並保存') : canContinue ? button('continue-recording','● 開始下一段錄音',true)+button('finish-meeting','結束會議') : '' : m.status==='review' ? button('start-recording','＋ 新增錄音',true)+button('complete-meeting','完成整理',false,pending.length?'disabled':'') : m.status==='completed' ? button('start-recording','＋ 新增錄音',true) : '') + button('export-meeting','↓ 匯出會議');
     const recordState = saveFailed ? '錄音尚未保存' : recorderPaused ? '錄音已暫停' : interrupted ? '錄音已中斷' : recorderActive ? '錄音進行中' : canContinue ? '等待下一段錄音' : m.status==='live' ? '會議進行中' : m.status==='review' ? '會後整理' : m.status==='completed' ? '已完成' : '準備開始';
@@ -673,6 +674,7 @@
     view.innerHTML = `<div class="page meeting-page">
       <div class="breadcrumb"><a href="#project/${m.projectId}">${escapeHtml(p?.name||'專案')}</a><span>／</span><a href="#meetings">會議</a></div>
       <header class="meeting-hero surface-card"><div class="meeting-hero-copy"><span class="status-pill ${m.status==='live'?'is-live':m.status==='review'?'warning':m.status==='completed'?'status-done':'status-planning'}">${recordState}</span><h1>${escapeHtml(m.title)}</h1><p>${dateTime(m.startsAt)}　·　${escapeHtml(p?.name||'')}　·　${m.participants?.length||0} 位參與者</p>${!recorderActive&&!recorderPaused&&!saveFailed&&!interrupted?`<section class="live-stt-choice" aria-label="即時逐字稿設定"><label for="live-stt-enabled"><input id="live-stt-enabled" type="checkbox" ${liveSttEnabled?'checked':''}><span><strong>啟用即時逐字稿</strong><small>使用本機模型，會增加裝置負擔。</small></span></label><details class="live-stt-details"><summary>首次使用需下載約 760 MB</summary><p>模型會在此裝置執行。關閉即時逐字稿時只錄音；會後仍可手動產生逐字稿。</p></details></section>`:''}</div><div class="header-actions">${actions}</div></header>
+      <section class="meeting-agenda surface-card"><strong>專案辨識詞彙</strong><label class="field"><span class="sr-only">每行一個專有名詞或術語</span><textarea id="transcription-terms" maxlength="12000" placeholder="每行一個專有名詞或術語">${escapeHtml(transcriptionTerms.join('\n'))}</textarea></label><button type="button" class="button button-secondary" data-action="save-transcription-terms">儲存詞彙</button><p class="muted-copy">這些詞彙會保存在此裝置並顯示於會議整理。現行瀏覽器 Whisper 不支援詞彙提示，尚不會影響自動辨識結果。</p></section>
       ${m.agenda?`<section class="meeting-agenda surface-card"><strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p></section>`:''}
       ${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}
       <div class="recording-toolbar ${recorderActive?'is-recording':''}">
@@ -1165,6 +1167,13 @@
   }
   async function handleAction(action, target) {
     const id=target.dataset.id;
+    if(action==='save-transcription-terms') {
+      const field=$('#transcription-terms');
+      const terms=FlowmeetTranscriptionTerms.normalizeTerms(field?.value||'');
+      if(!FlowmeetTranscriptionTerms.writeTerms(localStorage,state.meeting?.projectId,terms)){toast('無法在此瀏覽器保存詞彙。',true);return;}
+      renderMeeting(state.route);toast('專案辨識詞彙已保存。');
+      return;
+    }
     if(action==='export-backup') { await exportBackup(); return; }
     if(action==='import-backup') { $('#backup-file').click(); return; }
     if(action==='retry') { state.data=null; await render(); return; }
