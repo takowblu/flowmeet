@@ -87,8 +87,8 @@ function ratio(numerator, denominator) {
 }
 
 function f1Score(truePositive, falsePositive, falseNegative) {
-  if (truePositive + falseNegative === 0) return null;
-  return (2 * truePositive) / (2 * truePositive + falsePositive + falseNegative);
+  const denominator = 2 * truePositive + falsePositive + falseNegative;
+  return denominator === 0 ? null : (2 * truePositive) / denominator;
 }
 
 /**

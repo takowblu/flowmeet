@@ -92,7 +92,7 @@ test('held-out terminology scoring rejects non-held-out records and a glossary f
   }), /frozen before held-out scoring/);
 });
 
-test('held-out terminology scoring returns null recall when the reference has no glossary terms', () => {
+test('held-out terminology scoring reports zero F1 for false positives without reference terms', () => {
   const result = scoreHeldOutTerminology({
     glossary: {
       terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
@@ -103,7 +103,8 @@ test('held-out terminology scoring returns null recall when the reference has no
   assert.equal(result.totals.hypothesisOccurrences, 1);
   assert.equal(result.totals.precision, 0);
   assert.equal(result.totals.recall, null);
-  assert.equal(result.totals.f1, null);
+  assert.equal(result.totals.f1, 0);
+  assert.equal(result.terms[0].f1, 0);
 });
 
 test('held-out terminology F1 is zero when glossary terms are missed entirely', () => {
