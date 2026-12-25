@@ -130,7 +130,11 @@
         session.queuedBytes = Math.max(0, session.queuedBytes - item.bytes.byteLength);
         session.pumping = false;
         this.#pump(session);
-        if (session.status === 'draining' && !session.queue.length && !session.pumping) session.resolveDrained?.();
+        if (session.status === 'draining' && !session.queue.length && !session.pumping) {
+          const resolveDrained = session.resolveDrained;
+          session.resolveDrained = null;
+          resolveDrained?.();
+        }
       });
     }
 
@@ -138,11 +142,13 @@
       const session = this.sessions.get(sessionId);
       if (!session || session.status !== 'running') return false;
       session.status = 'draining';
-      if (!session.queue.length && !session.pumping) session.resolveDrained = () => {};
-      else await new Promise((resolve) => { session.resolveDrained = resolve; this.#pump(session); });
+      if (session.queue.length || session.pumping) await new Promise((resolve) => { session.resolveDrained = resolve; this.#pump(session); });
+      if (session.status !== 'draining') return false;
+      session.status = 'stopping';
       const response = await this.#request(`/api/live/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST' });
       if (!response.ok) throw await this.#error(response, 'Native live speech did not finish.');
       await response.json();
+      if (session.status !== 'stopping') return false;
       session.status = 'complete';
       return true;
     }
@@ -154,6 +160,7 @@
       session.queue.length = 0;
       session.queuedBytes = 0;
       session.resolveDrained?.();
+      session.resolveDrained = null;
       session.controller.abort();
       session.streamController.abort();
       try { await this.#request(`/api/live/sessions/${encodeURIComponent(sessionId)}/cancel`, { method: 'POST' }); } catch {}
@@ -204,7 +211,17 @@
       else if (event.type === 'partial') this.#notify({ type: 'stream-partial', sessionId: session.sessionId, meetingId: session.meetingId, recordingId: session.recordingId, text: event.text, lagMs: 0 });
       else if (event.type === 'final') this.#notify({ type: 'stream-segment', sessionId: session.sessionId, meetingId: session.meetingId, recordingId: session.recordingId, segment: { timestampMs: base + Number(event.timestampMs || 0), endMs: base + Number(event.endMs || 0), speaker: '未標記', text: String(event.text || '') } });
       else if (event.type === 'complete') { session.status = 'complete'; this.#notify({ type: 'stream-complete', sessionId: session.sessionId, meetingId: session.meetingId, recordingId: session.recordingId, coverageGap: false }); }
-      else if (event.type === 'error') { session.status = 'error'; this.#emitError(session, event.code || 'native_live_error', event.message || 'Native live speech failed.'); }
+      else if (event.type === 'error') {
+        session.status = 'error';
+        session.queue.length = 0;
+        session.queuedBytes = 0;
+        session.controller.abort();
+        const resolveDrained = session.resolveDrained;
+        session.resolveDrained = null;
+        resolveDrained?.();
+        this.#emitError(session, event.code || 'native_live_error', event.message || 'Native live speech failed.');
+        void this.cancel(session.sessionId);
+      }
       else if (event.type === 'cancelled') { session.status = 'cancelled'; }
     }
 
@@ -231,11 +248,18 @@
     return new NativeLiveAsrProvider(token, { ...options, fetchImpl });
   }
 
+  async function createNativeOrWorkerProvider({ createNativeProvider: createNative, createWorkerProvider: createWorker, onNativeFailure } = {}) {
+    if (typeof createNative !== 'function' || typeof createWorker !== 'function') throw new TypeError('Native and worker provider factories are required.');
+    try { return await createNative(); }
+    catch (error) { onNativeFailure?.(error); return createWorker(); }
+  }
+
   const api = Object.freeze({
     contract: Object.freeze(['start', 'pushAudio', 'acknowledgeWindow', 'stop', 'cancel', 'resumePending', 'close']),
     nativeLiveCapability: NATIVE_LIVE_UNAVAILABLE,
     createWorkerProvider(worker) { return new WorkerLiveAsrProvider(worker); },
     createNativeProvider,
+    createNativeOrWorkerProvider,
   });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (globalScope) globalScope.FlowmeetLiveAsr = api;

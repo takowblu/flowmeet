@@ -895,7 +895,11 @@
     if(state.nativeLiveStreamingAvailable){
       if(state.liveAsrProvider?.isNative)return state.liveAsrProvider;
       if(state.liveAsrProviderPromise)return state.liveAsrProviderPromise;
-      state.liveAsrProviderPromise=window.FlowmeetLiveAsr.createNativeProvider({onMessage:handleLiveTranscriptionMessage}).then((provider)=>{state.liveAsrProvider=provider;state.liveAsrProviderPromise=null;return provider;}).catch((error)=>{state.liveAsrProviderPromise=null;state.nativeLiveStreamingAvailable=false;throw error;});
+      state.liveAsrProviderPromise=window.FlowmeetLiveAsr.createNativeOrWorkerProvider({
+        createNativeProvider:()=>window.FlowmeetLiveAsr.createNativeProvider({onMessage:handleLiveTranscriptionMessage}),
+        createWorkerProvider:ensureWorkerLiveAsrProvider,
+        onNativeFailure:(error)=>{state.nativeLiveStreamingAvailable=false;console.warn('Native live ASR setup failed; using browser transcription.',error);}
+      }).then((provider)=>{state.liveAsrProvider=provider;state.liveAsrProviderPromise=null;return provider;}).catch((error)=>{state.liveAsrProviderPromise=null;throw error;});
       return state.liveAsrProviderPromise;
     }
     if(state.liveAsrProvider)return state.liveAsrProvider;
@@ -931,7 +935,10 @@
     let session=state.liveSessionId?state.liveSessions.get(state.liveSessionId):null;
     if(session?.hadError){state.liveStatus=liveSttFailureMessage('transcription');updateLiveTranscriptStatus();return false;}
     if(!session){
-      const provider=await ensureLiveAsrProvider(),sessionId=crypto.randomUUID();
+      let provider;
+      try{provider=await ensureLiveAsrProvider();}
+      catch(error){console.warn('Live ASR provider unavailable; recording continues without live transcription.',error);state.liveStatus=liveSttFailureMessage('startup');updateLiveTranscriptStatus();return false;}
+      const sessionId=crypto.randomUUID();
       session={sessionId,meetingId:state.meeting.id,recordingId,pendingWrites:0,savedCount:0,hadError:false,completeReceived:false,finalized:false};
       state.liveSessions.set(sessionId,session);state.liveSessionId=sessionId;state.liveDraft='';state.liveStatus='載入模型…';
       const terms=window.FlowmeetTranscriptionTerms?.readTerms(localStorage,state.meeting.projectId)||[];

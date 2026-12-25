@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createWorkerProvider, createNativeProvider, contract, nativeLiveCapability } = require('../public/live-asr-provider');
+const { createWorkerProvider, createNativeProvider, createNativeOrWorkerProvider, contract, nativeLiveCapability } = require('../public/live-asr-provider');
 
 function fakeWorker() {
   const calls = [];
@@ -108,5 +108,43 @@ test('native cancellation aborts an in-flight audio request before cancelling th
   provider.pushAudio({ sessionId:'abort', samples:new Float32Array([0]), elapsedMs:0 });
   await provider.cancel('abort');
   assert.equal(audioSignal.aborted, true);
+  provider.close();
+});
+
+test('native token setup failure falls back to the browser worker provider', async () => {
+  const workerProvider = { isNative:false };
+  let reported;
+  const provider = await createNativeOrWorkerProvider({
+    createNativeProvider:()=>createNativeProvider({fetchImpl:async()=>({ok:false,status:503})}),
+    createWorkerProvider:()=>workerProvider,
+    onNativeFailure:(error)=>{reported=error;},
+  });
+  assert.equal(provider, workerProvider);
+  assert.match(reported.message, /token is unavailable/);
+});
+
+test('native terminal error releases stop while an audio request is in flight', async () => {
+  const messages=[];
+  const encoder=new TextEncoder();
+  let eventController, audioSignal;
+  const fetchImpl=async(url,options={})=>{
+    if(url==='/api/live/token')return {ok:true,json:async()=>({token:'token'})};
+    if(url==='/api/live/sessions')return {ok:true,json:async()=>({maxAudioQueueBytes:1024})};
+    if(url.endsWith('/events'))return {ok:true,body:new ReadableStream({start(controller){eventController=controller;}})};
+    if(url.endsWith('/audio')){audioSignal=options.signal;return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})),{once:true}));}
+    if(url.endsWith('/cancel'))return {ok:true,json:async()=>({cancelled:true})};
+    if(url.endsWith('/stop'))return {ok:true,json:async()=>({complete:true})};
+    return {ok:true,json:async()=>({})};
+  };
+  const provider=await createNativeProvider({fetchImpl,onMessage:(message)=>messages.push(message)});
+  await provider.start({sessionId:'error-drain',meetingId:'m',recordingId:'r'});
+  provider.pushAudio({sessionId:'error-drain',samples:new Float32Array([0.1]),elapsedMs:10});
+  const stop=provider.stop('error-drain');
+  await new Promise((resolve)=>setTimeout(resolve,0));
+  eventController.enqueue(encoder.encode(`data:${JSON.stringify({type:'error',code:'decode_failed',message:'decode failed'})}\n\n`));
+  const stopped=await Promise.race([stop,new Promise((_,reject)=>setTimeout(()=>reject(new Error('stop did not drain after terminal error')),100))]);
+  assert.equal(stopped,false);
+  assert.equal(audioSignal.aborted,true);
+  assert.equal(messages.at(-1).code,'decode_failed');
   provider.close();
 });

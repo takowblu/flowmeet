@@ -34,6 +34,7 @@ function recording({ hostname = 'example.github.io', failures = [], request = as
     Blob, TextEncoder, clearInterval, location: { hostname }, navigator: {},
     window: { addEventListener(name, fn) { handlers[name] = fn; } },
     document: { querySelector() { return null; }, addEventListener() {} },
+    console: { warn() {} }, crypto: { randomUUID:()=>`session-${Math.random()}` },
     setTimeout(fn) {
       if (++delays > 3) throw Error('recording queue still retrying');
       queueMicrotask(fn);
@@ -49,7 +50,7 @@ function recording({ hostname = 'example.github.io', failures = [], request = as
     toast = message => warnings.push(message);
     renderMeeting = render = refresh = () => {};
     api = request;
-    globalThis.app = { state, persistRecordingChunkUntilSaved, finishMeeting, exportBackup, exportMeeting, handleUnexpectedRecordingEnd, uploadPendingRecording };
+    globalThis.app = { state, persistRecordingChunkUntilSaved, finishMeeting, exportBackup, exportMeeting, handleUnexpectedRecordingEnd, uploadPendingRecording, startLiveTranscriptionCapture };
   `), context);
   const app = context.app;
   const { state } = app;
@@ -61,7 +62,7 @@ function recording({ hostname = 'example.github.io', failures = [], request = as
     state.chunkPersist = state.chunkPersist.then(() =>
       app.persistRecordingChunkUntilSaved('m', new Blob([text]), n, n * 1000, 0));
   }
-  return { ...app, writes, downloads, warnings, handlers, enqueue };
+  return { ...app, writes, downloads, warnings, handlers, enqueue, context };
 }
 
 test('quota failure releases stop and both exports, retaining the ordered tail until save succeeds', async () => {
@@ -102,6 +103,42 @@ test('quota failure releases stop and both exports, retaining the ordered tail u
   assert.deepEqual(calls, ['headmiddletail', 'headmiddletail', '/api/meetings/m/finish']);
   assert.equal(shouldWarn(), false);
   assert.equal(app.state.chunks.length, 0);
+});
+
+test('native token setup failure falls back to browser ASR without stopping the recording', async () => {
+  const app=recording();
+  let workerStarted=false;
+  class Worker { postMessage() {} terminate() {} }
+  class AudioContext {
+    constructor(){this.audioWorklet={addModule:async()=>{}};}
+    createMediaStreamSource(){return {connect(){},disconnect(){}};}
+    async resume() {}
+    async close() {}
+  }
+  class AudioWorkletNode {
+    constructor(){this.port={postMessage(){},addEventListener(){},removeEventListener(){}};}
+    connect() {}
+    disconnect() {}
+  }
+  const workerProvider={isNative:false,start(){workerStarted=true;},pushAudio(){return true;},stop(){return true;},cancel(){return true;},close(){}};
+  app.context.Worker=Worker;
+  app.context.AudioContext=AudioContext;
+  app.context.AudioWorkletNode=AudioWorkletNode;
+  app.context.window.AudioContext=AudioContext;
+  app.context.window.AudioWorkletNode=AudioWorkletNode;
+  app.context.window.FlowmeetLiveAsr={
+    async createNativeProvider(){throw new Error('token setup failed');},
+    createWorkerProvider(){return workerProvider;},
+    async createNativeOrWorkerProvider({createNativeProvider,createWorkerProvider,onNativeFailure}){
+      try{return await createNativeProvider();}catch(error){onNativeFailure(error);return createWorkerProvider();}
+    },
+  };
+  app.state.stream={};
+  app.state.nativeLiveStreamingAvailable=true;
+  assert.equal(await app.startLiveTranscriptionCapture('recording'),true);
+  assert.equal(workerStarted,true);
+  assert.equal(app.state.recorder.state,'inactive');
+  assert.equal(app.state.nativeLiveStreamingAvailable,false);
 });
 
 test('a transient failure retries and subsequent chunks still persist', async () => {
