@@ -122,7 +122,7 @@ async function companionRequestBlocked(req, res, url) {
   const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const healthCheck = (req.method || 'GET') === 'GET' && url.pathname === '/api/bootstrap';
   if (!secretMatches(bearer, companionSessionToken)
-      && !(healthCheck && secretMatches(bearer, COMPANION_LOCAL_TOKEN))) {
+      && !(healthCheck && !companionBootstrapUsed && secretMatches(bearer, COMPANION_LOCAL_TOKEN))) {
     send(res, 401, { error: { code: 'local_auth_required', message: 'A Flowmeet companion session is required.' } });
     return true;
   }

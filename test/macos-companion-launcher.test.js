@@ -130,6 +130,9 @@ test('companion bootstrap exchanges a one-time launch token for a local session'
     assert.match(sessionToken, /^[a-f0-9]{64}$/);
     assert.notEqual(sessionToken, token);
     assert.equal(exchange.headers.get('set-cookie'), null);
+    assert.equal((await fetch(`${url.origin}/api/bootstrap`, {
+      headers: { authorization: `Bearer ${token}` },
+    })).status, 401);
 
     const replay = await fetch(`${url.origin}/__local/session`, {
       method: 'POST',
