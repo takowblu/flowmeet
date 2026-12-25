@@ -21,6 +21,14 @@ Local Web Whisper remains available by default. To show the optional native Whis
 FLOWMEET_WHISPER_CLI=/absolute/path/to/whisper-cli FLOWMEET_WHISPER_MODEL=/absolute/path/to/ggml-model.bin node server.js
 ```
 
+`FLOWMEET_WHISPER_BACKEND` optionally selects how the local CLI runs:
+
+- `auto` (default) leaves backend selection to the installed whisper.cpp build.
+- `cpu` disables GPU inference with whisper.cpp's `-ng` option.
+- `metal` leaves GPU inference enabled. On Intel macOS, Flowmeet enables Metal shared buffers for the child process because the tested Radeon Pro 560 failed with private buffers.
+
+In a one-pass 12-clip short-speech sample on a 2017 Intel Mac, CPU used 23.75 seconds total and Metal used 39.09 seconds. Each clip started a fresh CLI process, so model startup was included. This is not a long-meeting or energy measurement and does not justify changing the default backend. Apple Silicon remains untested.
+
 Keep both files on the Mac. The server checks both paths at startup and only transcribes recordings already stored under its own data directory.
 
 The native CLI and model are not bundled or downloaded by Flowmeet. If either setting is missing, the native action is hidden and Web Whisper remains available. Native transcription is still local and does not fall back to a cloud service. Performance and accuracy depend on the selected model and Mac. No Apple Silicon acceleration or accuracy improvement is claimed until measured on hardware.

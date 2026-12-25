@@ -1,18 +1,18 @@
 # macOS speech integration
 
-Issue #18 defines a capability contract before any native recognizer is shipped.
+Issue #18 defines the host capability contract. Flowmeet keeps browser Whisper as the default post-meeting transcription path and exposes an optional local whisper.cpp action when configured.
 
-GET /api/speech/capabilities reports host platform, CPU architecture and OS version. It currently reports both speechAnalyzer and whisperNative as unavailable with native_bridge_unavailable, returns no supported locales and sets offlineRecognition to false. This is deliberate. Platform detection alone cannot prove that a native bridge, model assets, permission or offline locale is available.
+`GET /api/speech/capabilities` reports host platform, CPU architecture and OS version. `speechAnalyzer` remains unavailable because there is no native bridge. `whisperNative` is available only when `FLOWMEET_WHISPER_CLI` and `FLOWMEET_WHISPER_MODEL` point to existing files. The adapter is local-only and reports the `auto` locale. Platform detection alone cannot prove that a model understands a locale or that recognition quality is suitable.
 
-The local Node service now probes an optional whisper.cpp CLI installation. Set FLOWMEET_WHISPER_CLI to an installed whisper-cli executable and FLOWMEET_WHISPER_MODEL to a compatible local ggml model file. The adapter invokes the executable without a shell, uses a temporary output directory, applies a configurable timeout, and returns timestamped text segments. If either file is absent, capabilities report engine_or_model_missing. This is an opt-in development adapter. Flowmeet does not bundle whisper.cpp or model weights, and the current UI does not yet dispatch meeting transcription through this adapter.
+The local Node service accepts a meeting and recording ID, resolves the audio path from its own database, and invokes whisper.cpp without a shell. The adapter uses a temporary output directory, applies a configurable timeout, and returns timestamped segments. If either CLI or model file is absent, capabilities report `engine_or_model_missing`. Flowmeet does not bundle whisper.cpp or model weights.
 
-Build or install whisper.cpp separately for the host architecture. The same CLI contract supports Intel and Apple Silicon builds, but performance and model compatibility must be measured on each architecture. No Apple Neural Engine acceleration is claimed. Configure FLOWMEET_WHISPER_CLI and FLOWMEET_WHISPER_MODEL in the local process environment before starting the server. Do not put large model weights in the repository.
+Build or install whisper.cpp separately for the host architecture. `FLOWMEET_WHISPER_BACKEND` accepts `auto`, `cpu`, or `metal`. `auto` (the default) leaves backend selection to the installed whisper.cpp build. `cpu` adds `-ng`. `metal` leaves GPU inference enabled. On Intel macOS, the Metal child process gets `GGML_METAL_SHARED_BUFFERS_ENABLE=1` by default; an explicit environment value is preserved. No Apple Neural Engine acceleration is claimed. Performance and model compatibility must be measured on each architecture.
 
-## Planned adapter contract
+## Current limits
 
-A future local adapter should expose engine identifiers, runtime availability, locale support, offline/online behavior and a reason when unavailable. Meeting transcription requests should identify recordingId, engine preference, locale and post-meeting mode. Results must retain the existing timestampMs, speaker and text fields and add an engine-specific transcriptionSource plus recordingId. The existing segment API remains the persistence boundary.
+One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. Apple Silicon remains untested. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
 
-The first integration should target post-meeting transcription. Live capture needs a separately designed streaming contract for audio frames, finalized segments, cancellation and back pressure.
+Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper does not guarantee spelling, and the browser Web Whisper path does not accept a prompt through the pinned Transformers.js API. A same-sample prompt experiment is documented with its leakage caveat in the benchmark report.
 
 ## Safety requirements
 
@@ -22,6 +22,8 @@ The first integration should target post-meeting transcription. Live capture nee
 - Keep any helper on loopback, validate Host and Origin, require a per-install token, cap request size and support cancellation.
 - Preserve recording chunks and exports if transcription fails.
 
+The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Live capture continues to use the existing browser path.
+
 ## Validation
 
-Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. A host platform probe is not evidence of engine availability or transcription quality.
+Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, Apple Silicon, energy readings and failure cases.

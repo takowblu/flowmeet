@@ -75,6 +75,56 @@ printf '{"transcription":[{"timestamps":{"from":"00:00:00.000","to":"00:00:01.00
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('native Whisper backend override preserves auto defaults and configures Intel Metal buffers', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-whisper-backend-'));
+  try {
+    const cli = path.join(dir, 'whisper-cli');
+    const model = path.join(dir, 'model.bin');
+    const input = path.join(dir, 'meeting.wav');
+    const argsFile = path.join(dir, 'args.txt');
+    const metalFile = path.join(dir, 'metal.txt');
+    fs.writeFileSync(model, 'fixture'); fs.writeFileSync(input, 'audio');
+    fs.writeFileSync(cli, `#!/bin/sh
+out=""
+printf '%s\\n' "$@" > "$FLOWMEET_WHISPER_ARGS_FILE"
+printf '%s\\n' "\${GGML_METAL_SHARED_BUFFERS_ENABLE-}" > "$FLOWMEET_WHISPER_METAL_FILE"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-of" ]; then out="$2"; shift 2
+  else shift
+  fi
+done
+printf '{"transcription":[{"timestamps":{"from":"00:00:00.000","to":"00:00:01.000"},"text":"ok"}]}' > "$out.json"
+`);
+    fs.chmodSync(cli, 0o755);
+    const baseEnv = { ...process.env, FLOWMEET_WHISPER_ARGS_FILE: argsFile, FLOWMEET_WHISPER_METAL_FILE: metalFile };
+    delete baseEnv.GGML_METAL_SHARED_BUFFERS_ENABLE;
+    async function run(backend, platform = 'darwin', arch = 'x64') {
+      const adapter = createWhisperNativeAdapter({ cliPath: cli, modelPath: model, backend, platform, arch, env: baseEnv });
+      await adapter.transcribeFile(input, { language: 'zh' });
+      return {
+        args: fs.readFileSync(argsFile, 'utf8').trim().split('\n'),
+        metal: fs.readFileSync(metalFile, 'utf8').trim(),
+      };
+    }
+
+    const autoIntel = await run('auto');
+    assert.equal(autoIntel.args.includes('-ng'), false);
+    assert.equal(autoIntel.metal, '');
+
+    const cpu = await run('cpu', 'darwin', 'arm64');
+    assert.equal(cpu.args.includes('-ng'), true);
+    assert.equal(cpu.metal, '');
+
+    const metalIntel = await run('metal');
+    assert.equal(metalIntel.args.includes('-ng'), false);
+    assert.equal(metalIntel.metal, '1');
+
+    const autoAppleSilicon = await run('auto', 'darwin', 'arm64');
+    assert.equal(autoAppleSilicon.args.includes('-ng'), false);
+    assert.equal(autoAppleSilicon.metal, '');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('invalid native CLI output is rejected with a stable error', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-whisper-'));
   try {
