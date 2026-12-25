@@ -82,7 +82,8 @@ swiftc -O -framework AppKit -framework Security -o "$WORK_DIR/Flowmeet.app/Conte
   -module-cache-path "$WORK_DIR/swift-module-cache" \
   "$ROOT_DIR/macos/FlowmeetApp/main.swift"
 
-cmake -S "$ROOT_DIR/native/live-whisper" -B "$WORK_DIR/live-whisper-build" -DCMAKE_BUILD_TYPE=Release
+cmake -S "$ROOT_DIR/native/live-whisper" -B "$WORK_DIR/live-whisper-build" \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
 cmake --build "$WORK_DIR/live-whisper-build" --config Release --target flowmeet-whisper-live
 cp "$WORK_DIR/live-whisper-build/flowmeet-whisper-live" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/Bin/flowmeet-whisper-live"

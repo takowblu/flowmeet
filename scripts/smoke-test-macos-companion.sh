@@ -78,7 +78,7 @@ start_companion() {
   curl --fail --silent --show-error --header "Authorization: Bearer $SESSION_TOKEN" "$BASE_URL/AGENT_EXPORT_PROMPT.txt?v=3" >/dev/null
   local speech_capabilities
   speech_capabilities="$(curl --fail --silent --show-error --header "Authorization: Bearer $SESSION_TOKEN" "$BASE_URL/api/speech/capabilities")"
-  printf '%s' "$speech_capabilities" | "$NODE" -e '
+  if ! printf '%s' "$speech_capabilities" | "$NODE" -e '
     let body = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", chunk => body += chunk);
@@ -89,7 +89,11 @@ start_companion() {
         process.exitCode = 1;
       }
     });
-  '
+  '; then
+    printf '%s\n' "$speech_capabilities" >&2
+    cat "$app_log" >&2
+    return 1
+  fi
   FLOWMEET_PACKAGED_HELPER="$APP_PATH/Contents/Resources/Bin/flowmeet-whisper-live" \
   FLOWMEET_PACKAGED_MODEL="$DATA_DIR/models/ggml-base-q5_1.bin" \
   FLOWMEET_APP_LIB="$APP_PATH/Contents/Resources/app/lib" \
