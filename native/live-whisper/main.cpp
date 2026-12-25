@@ -228,7 +228,6 @@ int main(int argc, char ** argv) {
     bool keepRunning = true;
     while (keepRunning) {
         char header[5];
-        const std::cin.peek();
         if (!readExact(header, sizeof(header))) break;
         const uint8_t type = static_cast<uint8_t>(header[0]);
         const uint32_t length = readU32(header + 1);
