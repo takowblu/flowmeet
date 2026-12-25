@@ -75,6 +75,124 @@ test('reports macOS speech capabilities without claiming an unavailable native b
   assert.deepEqual(speech.engines.whisperNative.liveStreaming, { available: false, reason: 'native_live_helper_unavailable' });
 });
 
+test('preserves transcript text revisions when a segment is corrected', async () => {
+  const create = await fetch(`${baseUrl}/api/meetings/meet_weekly/segments`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ timestampMs: 12345, speaker: '發言者甲', text: '原始辨識文字', transcriptionSource: 'local-whisper', recordingId: 'revision-recording' }),
+  });
+  assert.equal(create.status, 201);
+  const { segment } = await create.json();
+
+  const update = await fetch(`${baseUrl}/api/segments/${segment.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: '校訂後文字', speaker: '發言者乙' }),
+  });
+  assert.equal(update.status, 200);
+  const { segment: corrected } = await update.json();
+  assert.equal(corrected.text, '校訂後文字');
+  assert.equal(corrected.speaker, '發言者乙');
+  assert.deepEqual(corrected.revisions.map(({ text, speaker }) => ({ text, speaker })), [{ text: '原始辨識文字', speaker: '發言者甲' }]);
+  assert.equal(corrected.timestampMs, 12345);
+  assert.equal(corrected.recordingId, 'revision-recording');
+  assert.equal(corrected.transcriptionSource, 'local-whisper');
+});
+
+test('stores a transcript rerun as a review candidate without changing saved transcript or recording', async () => {
+  const recordingId = 'candidate-source-recording';
+  const audioResponse = await fetch(`${baseUrl}/api/meetings/meet_weekly/audio`, {
+    method: 'POST', headers: { 'content-type': 'audio/webm', 'x-recording-id': recordingId, 'x-recording-duration-ms': '4000' },
+    body: Buffer.from('original-audio'),
+  });
+  assert.equal(audioResponse.status, 201);
+  const originalResponse = await fetch(`${baseUrl}/api/meetings/meet_weekly/segments`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ timestampMs: 1250, speaker: '發言者甲', text: '目前保留的逐字稿', transcriptionSource: 'local-whisper', recordingId }),
+  });
+  assert.equal(originalResponse.status, 201);
+  const { segment: original } = await originalResponse.json();
+
+  const response = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recordingId, segments: [{ timestampMs: 1300, speaker: '未標記', text: '重新辨識候選文字' }] }),
+  });
+  assert.equal(response.status, 201);
+  const { candidate } = await response.json();
+  assert.equal(candidate.recordingId, recordingId);
+  assert.equal(candidate.segments[0].text, '重新辨識候選文字');
+
+  const adopt = () => fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates/${candidate.id}/adopt`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ segmentIndex: 0 }),
+  });
+  const adoptedResponse = await adopt();
+  assert.equal(adoptedResponse.status, 201);
+  const { segment: adopted } = await adoptedResponse.json();
+  assert.equal(adopted.text, '重新辨識候選文字');
+  assert.equal(adopted.transcriptionSource, 'manual-candidate');
+  assert.equal(adopted.recordingId, recordingId);
+  const repeatedAdoption = await adopt();
+  assert.equal(repeatedAdoption.status, 200);
+  assert.equal((await repeatedAdoption.json()).segment.id, adopted.id);
+
+  const details = await (await fetch(`${baseUrl}/api/meetings/meet_weekly`)).json();
+  assert.equal(details.meeting.segments.find((item) => item.id === original.id).text, '目前保留的逐字稿');
+  assert.equal(details.meeting.transcriptionCandidates.at(-1).id, candidate.id);
+  assert.equal(details.meeting.transcriptionCandidates.at(-1).segments[0].adoptedSegmentId, adopted.id);
+  assert.equal(details.meeting.segments.filter((item) => item.recordingId === recordingId && item.text === '重新辨識候選文字').length, 1);
+  const unchangedAudio = await fetch(`${baseUrl}${details.meeting.recordings.find((item) => item.id === recordingId).url}`);
+  assert.deepEqual(Buffer.from(await unchangedAudio.arrayBuffer()), Buffer.from('original-audio'));
+});
+
+test('exposes per-line candidate adoption and labels adopted text without replacement', () => {
+  const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  assert.match(app, /data-action="adopt-transcript-candidate"/);
+  assert.match(app, /候選文字・人工採用/);
+  assert.match(app, /採用會新增一行並保留原片段/);
+  assert.match(app, /transcriptionSource:'manual-candidate'/);
+});
+
+test('adds candidate and revision schema to an older database without changing existing transcript text', async () => {
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-legacy-transcript-'));
+  const port = await freePort();
+  let legacyServer;
+  try {
+    const legacyDb = new DatabaseSync(path.join(legacyDir, 'app.sqlite'));
+    legacyDb.exec(`CREATE TABLE transcript_segments (
+      id TEXT PRIMARY KEY, meeting_id TEXT NOT NULL, timestamp_ms INTEGER NOT NULL DEFAULT 0,
+      speaker TEXT NOT NULL DEFAULT '未標記', text TEXT NOT NULL, created_at TEXT NOT NULL
+    )`);
+    legacyDb.prepare('INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,created_at) VALUES (?,?,?,?,?,?)')
+      .run('legacy-segment', 'legacy-meeting', 2500, '舊發言者', '既有逐字稿不可遺失', new Date().toISOString());
+    legacyDb.close();
+
+    legacyServer = spawn(process.execPath, ['server.js'], {
+      cwd: path.resolve(__dirname, '..'), env: { ...process.env, PORT: String(port), MEETROOM_DATA_DIR: legacyDir },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    legacyServer.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const url = `http://127.0.0.1:${port}/api/bootstrap`;
+    let started = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (legacyServer.exitCode !== null) throw new Error(`Legacy database server failed to start: ${stderr}`);
+      try { if ((await fetch(url)).ok) { started = true; break; } } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(started, true, `Legacy database server did not start: ${stderr}`);
+    const migrated = new DatabaseSync(path.join(legacyDir, 'app.sqlite'));
+    assert.equal(migrated.prepare('SELECT text FROM transcript_segments WHERE id=?').get('legacy-segment').text, '既有逐字稿不可遺失');
+    assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='transcript_segment_revisions'").get());
+    assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='transcript_candidates'").get());
+    assert.ok(migrated.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='transcript_candidate_adoptions'").get());
+    migrated.close();
+  } finally {
+    if (legacyServer && legacyServer.exitCode === null) {
+      legacyServer.kill();
+      await new Promise((resolve) => legacyServer.once('exit', resolve));
+    }
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+});
+
 test('starts with a usable workspace payload', async () => {
   const response = await fetch(`${baseUrl}/api/bootstrap`);
   assert.equal(response.status, 200);
