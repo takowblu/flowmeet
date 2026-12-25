@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
@@ -12,11 +12,18 @@ const whisperNative = createWhisperNativeAdapter();
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4173);
+const COMPANION_LOCAL_TOKEN = process.env.FLOWMEET_LOCAL_TOKEN || '';
+if (COMPANION_LOCAL_TOKEN && !/^[a-f0-9]{64}$/.test(COMPANION_LOCAL_TOKEN)) {
+  throw new Error('FLOWMEET_LOCAL_TOKEN must be 32 random bytes encoded as lowercase hex.');
+}
 const JSON_LIMIT = 1024 * 1024;
 const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
 const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
+let companionBootstrapUsed = false;
+let companionBootstrapExchangePending = false;
+let companionSessionToken = '';
 
 class HttpError extends Error {
   constructor(status, message, code = 'request_error') { super(message); this.status = status; this.code = code; }
@@ -27,6 +34,100 @@ const trim = (value, max = 500) => typeof value === 'string' ? value.trim().slic
 const optionalText = (value, max = 160) => trim(value, max) || null;
 const parseJSON = (value, fallback = []) => { try { return JSON.parse(value); } catch { return fallback; } };
 const boolString = (value) => value;
+
+function secretMatches(candidate, expected) {
+  if (typeof candidate !== 'string' || !expected) return false;
+  const actual = Buffer.from(candidate);
+  const secret = Buffer.from(expected);
+  return actual.length === secret.length && timingSafeEqual(actual, secret);
+}
+
+function companionBootstrapPage(res) {
+  const page = `<!doctype html><meta charset="utf-8"><title>Opening Flowmeet</title><p>Opening Flowmeet…</p><script>
+    (async () => {
+      const token = location.hash.slice(1);
+      history.replaceState(null, '', location.pathname);
+      if (!/^[a-f0-9]{64}$/.test(token)) { document.body.textContent = 'Flowmeet launch token is missing.'; return; }
+      try {
+        const response = await fetch('/__local/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (!response.ok) throw new Error('session exchange failed');
+        const session = await response.json();
+        sessionStorage.setItem('flowmeet.localSessionToken', session.sessionToken);
+        location.replace('/');
+      } catch { document.body.textContent = 'Could not open the local Flowmeet session. Please relaunch Flowmeet.'; }
+    })();
+  </script>`;
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': Buffer.byteLength(page),
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(page);
+}
+
+async function companionRequestBlocked(req, res, url) {
+  if (!COMPANION_LOCAL_TOKEN) return false;
+  const address = server.address();
+  const expectedHost = address && typeof address === 'object' ? `127.0.0.1:${address.port}` : '';
+  const expectedOrigin = `http://${expectedHost}`;
+  if (!expectedHost || req.headers.host !== expectedHost) {
+    send(res, 403, { error: { code: 'invalid_local_host', message: 'The local service only accepts its bound loopback host.' } });
+    return true;
+  }
+  const origin = req.headers.origin;
+  if ((origin && origin !== expectedOrigin)
+      || (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || '') && origin !== expectedOrigin)) {
+    send(res, 403, { error: { code: 'invalid_local_origin', message: 'The request origin is not the Flowmeet local app.' } });
+    return true;
+  }
+
+  if ((req.method || 'GET') === 'GET' && url.pathname === '/__local/bootstrap') {
+    companionBootstrapPage(res);
+    return true;
+  }
+  if ((req.method || 'GET') === 'POST' && url.pathname === '/__local/session') {
+    if (origin !== expectedOrigin || companionBootstrapUsed || companionBootstrapExchangePending) {
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid or already used.' } });
+      return true;
+    }
+    // Reserve the one-time exchange before the first await so concurrent requests cannot both pass.
+    companionBootstrapExchangePending = true;
+    let body;
+    try { body = await readJSON(req, 4096); }
+    catch (error) {
+      companionBootstrapExchangePending = false;
+      if (error instanceof HttpError) send(res, error.status, { error: { code: error.code, message: error.message } });
+      else send(res, 400, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    if (!secretMatches(body.token, COMPANION_LOCAL_TOKEN)) {
+      companionBootstrapExchangePending = false;
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    companionBootstrapUsed = true;
+    companionBootstrapExchangePending = false;
+    companionSessionToken = randomBytes(32).toString('hex');
+    send(res, 200, { sessionToken: companionSessionToken });
+    return true;
+  }
+
+  // Static app assets are public code; only data and audio API routes need a session.
+  if (!url.pathname.startsWith('/api/')) return false;
+
+  const authorization = req.headers.authorization || '';
+  const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const healthCheck = (req.method || 'GET') === 'GET' && url.pathname === '/api/bootstrap';
+  if (!secretMatches(bearer, companionSessionToken)
+      && !(healthCheck && !companionBootstrapUsed && secretMatches(bearer, COMPANION_LOCAL_TOKEN))) {
+    send(res, 401, { error: { code: 'local_auth_required', message: 'A Flowmeet companion session is required.' } });
+    return true;
+  }
+  return false;
+}
 
 function send(res, status, payload, headers = {}) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -355,6 +456,7 @@ function staticFile(req, res, pathname) {
 
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (await companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
@@ -732,7 +834,9 @@ const server = http.createServer((req, res) => {
 drainFileCleanupQueue();
 reconcilePendingRecordings();
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : PORT;
+  console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
 });
 function shutdown() {
   server.close(() => { db.close(); process.exit(0); });
