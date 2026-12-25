@@ -271,10 +271,4 @@ function summarizeRuns(values) {
   return { count: sorted.length, median, q1, q3, iqr: q3 - q1 };
 }
 
-function energyReading(value) {
-  if (value === undefined || value === null) return null;
-  if (!Number.isFinite(value) || value < 0) throw new RangeError('energy reading must be non-negative or unavailable');
-  return value;
-}
-
-module.exports = { validateManifest, normalizeTranscript, characterErrorRate, realTimeFactor, summarizeRuns, energyReading, scoreHeldOutTerminology };
+module.exports = { validateManifest, normalizeTranscript, characterErrorRate, realTimeFactor, summarizeRuns, scoreHeldOutTerminology };

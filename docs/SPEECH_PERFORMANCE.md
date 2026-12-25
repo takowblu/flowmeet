@@ -1,27 +1,39 @@
 # Speech performance records
 
-The benchmark functions in `scripts/speech-benchmark.js` calculate CER and real-time factor from authorized audio and reviewed references. This recorder summarizes repeated result rows alongside the current host identity and optional resource readings.
+The recorder summarizes repeated recognition results and per-run CPU/GPU metrics. Use the same device, OS build, audio fixture, engine/model version, and foreground workload for each repetition. Do not mix physical devices and hosted runners in one summary.
 
 Create a JSON file with one or more completed runs:
 
 ```json
 {
   "results": [
-    { "rtf": 0.82, "latencyMs": 220, "cer": 0.13 },
-    { "rtf": 0.79, "latencyMs": 215, "cer": 0.12 }
-  ],
-  "metrics": {
-    "cpuPercent": 34,
-    "gpuPercent": null,
-    "batteryPercent": 88,
-    "thermalState": "nominal",
-    "powerSource": "battery"
-  }
+    {
+      "rtf": 0.82,
+      "latencyMs": 220,
+      "cer": 0.13,
+      "cpuUserMs": 110,
+      "cpuSystemMs": 12,
+      "cpuTimeMs": 122,
+      "cpuCoreEquivalentUtilizationPercent": 61,
+      "cpuCapacitySharePercent": 15.25,
+      "gpuCommandBufferTimeMs": 84,
+      "gpuHelperBusyTimePercent": 42
+    },
+    {
+      "rtf": 0.79,
+      "latencyMs": 215,
+      "cer": 0.12,
+      "cpuTimeMs": 116,
+      "cpuCapacitySharePercent": 14.5,
+      "gpuCommandBufferTimeMs": null,
+      "gpuHelperBusyTimePercent": null
+    }
+  ]
 }
 ```
 
-Run `node scripts/speech-performance-record.js --input run-results.json --engine whisper-native --model small-q5`. The tool emits JSON containing macOS/Linux/Windows platform, architecture, OS release, engine/model, median and IQR for RTF, latency and CER, and the original run rows. Unsupported GPU, battery, power-source or thermal measurements remain `null`.
+Run `node scripts/speech-performance-record.js --input run-results.json --engine whisper-native --model small-q5`. The output uses schema version 2 and includes host platform, architecture, OS release, engine/model, median and IQR for RTF, latency, CER, and each available CPU/GPU metric. Missing values remain `null`; each metric summary reports its own sample count.
 
-The recorder does not collect measurements by itself. Supply values only from a documented measurement procedure. Keep device, OS build, audio fixture, engine/model version, power source and foreground workload consistent between runs. Use at least five repetitions for a report and compare results within each device. Do not infer Apple Silicon results from Intel measurements. M-series hardware must be tested on an actual M-series Mac.
+CPU time is the helper's process user plus system time when available. `cpuCoreEquivalentUtilizationPercent` is CPU time divided by inference wall time and may exceed 100% when multiple cores are busy. `cpuCapacitySharePercent` additionally divides by logical processor count and is bounded to 100%. `gpuCommandBufferTimeMs` is summed Metal command-buffer time; `gpuHelperBusyTimePercent` is its share of helper inference wall time, not whole-device GPU utilization. Report unsupported metrics as unavailable.
 
-This record format does not establish a performance improvement. It provides a portable record for later controlled comparisons.
+The recorder does not collect measurements itself. The record format accepts per-run CPU/GPU time and utilization proxies only. It rejects legacy battery, power-source, watt-hour, and thermal fields; none of these proxies is converted into an energy estimate. For backend-specific instrumentation, see `scripts/run-live-whisper-benchmark.js`.

@@ -13,6 +13,8 @@ const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4173);
 const JSON_LIMIT = 1024 * 1024;
+const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
+const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
 
@@ -61,8 +63,8 @@ async function readBody(req, limit = JSON_LIMIT) {
   if (tooLarge) fail(413, 'Request body is too large.', 'body_too_large');
   return Buffer.concat(chunks);
 }
-async function readJSON(req) {
-  const raw = await readBody(req);
+async function readJSON(req, limit = JSON_LIMIT) {
+  const raw = await readBody(req, limit);
   if (!raw.length) return {};
   const contentType = String(req.headers['content-type'] || '');
   if (!contentType.includes('application/json')) fail(415, 'Expected application/json.', 'unsupported_media_type');
@@ -172,7 +174,25 @@ function mapMeeting(row) {
   };
 }
 function mapSegment(row) {
-  return { id: row.id, meetingId: row.meeting_id, timestampMs: row.timestamp_ms, speaker: row.speaker, text: row.text, transcriptionSource: row.transcription_source || null, recordingId: row.recording_id || null, createdAt: row.created_at };
+  const revisions = db.prepare('SELECT * FROM transcript_segment_revisions WHERE segment_id=? ORDER BY archived_at,id').all(row.id).map(mapRevision);
+  return mapSegmentWithRevisions(row, revisions);
+}
+function mapRevision(revision) {
+  return { id: revision.id, timestampMs: revision.timestamp_ms, speaker: revision.speaker, text: revision.text,
+    transcriptionSource: revision.transcription_source || null, recordingId: revision.recording_id || null, archivedAt: revision.archived_at };
+}
+function mapSegmentWithRevisions(row, revisions) {
+  return { id: row.id, meetingId: row.meeting_id, timestampMs: row.timestamp_ms, speaker: row.speaker, text: row.text, transcriptionSource: row.transcription_source || null, recordingId: row.recording_id || null, createdAt: row.created_at, revisions };
+}
+function mapSegments(rows) {
+  if (!rows.length) return [];
+  const revisionsBySegment = new Map(rows.map((row) => [row.id, []]));
+  for (let index = 0; index < rows.length; index += 500) {
+    const batch = rows.slice(index, index + 500), placeholders = batch.map(() => '?').join(',');
+    const revisions = db.prepare(`SELECT * FROM transcript_segment_revisions WHERE segment_id IN (${placeholders}) ORDER BY archived_at,id`).all(...batch.map((row) => row.id));
+    for (const revision of revisions) revisionsBySegment.get(revision.segment_id)?.push(mapRevision(revision));
+  }
+  return rows.map((row) => mapSegmentWithRevisions(row, revisionsBySegment.get(row.id)));
 }
 function mapCapture(row) {
   return { id: row.id, meetingId: row.meeting_id, type: row.type, text: row.text, timestampMs: row.timestamp_ms, speaker: row.speaker, status: row.status, assignee: row.assignee, dueDate: row.due_date, taskId: row.task_id, createdAt: row.created_at, updatedAt: row.updated_at };
@@ -206,9 +226,25 @@ function bootstrap() {
 
 function meetingDetail(meetingId) {
   const meeting = mapMeeting(meetingById(meetingId));
-  meeting.segments = db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapSegment);
+  meeting.segments = mapSegments(db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId));
   meeting.captures = db.prepare('SELECT * FROM captures WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapCapture);
+  meeting.transcriptionCandidates = mapTranscriptCandidates(db.prepare('SELECT * FROM transcript_candidates WHERE meeting_id=? ORDER BY created_at,id').all(meetingId));
   return meeting;
+}
+function mapTranscriptCandidate(row, adoptions = db.prepare('SELECT segment_index,transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id=?').all(row.id)) {
+  const segments = parseJSON(row.segments_json);
+  for (const adoption of adoptions) if (segments[adoption.segment_index]) segments[adoption.segment_index].adoptedSegmentId = adoption.transcript_segment_id;
+  return { id: row.id, meetingId: row.meeting_id, recordingId: row.recording_id, sourceSegmentId: row.source_segment_id || null, segments, createdAt: row.created_at };
+}
+function mapTranscriptCandidates(rows) {
+  if (!rows.length) return [];
+  const adoptionsByCandidate = new Map(rows.map((row) => [row.id, []]));
+  for (let index = 0; index < rows.length; index += 500) {
+    const batch = rows.slice(index, index + 500), placeholders = batch.map(() => '?').join(',');
+    const adoptions = db.prepare(`SELECT candidate_id,segment_index,transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id IN (${placeholders})`).all(...batch.map((row) => row.id));
+    for (const adoption of adoptions) adoptionsByCandidate.get(adoption.candidate_id)?.push(adoption);
+  }
+  return rows.map((row) => mapTranscriptCandidate(row, adoptionsByCandidate.get(row.id)));
 }
 function clearRecordingChunks(meetingId) {
   const rows = db.prepare('SELECT file_path FROM recording_chunks WHERE meeting_id=?').all(meetingId);
@@ -438,13 +474,72 @@ async function handle(req, res) {
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
     return success(res, { segments });
   }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/transcription-candidates$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]);
+    meetingById(meetingId);
+    const body = await readJSON(req, CANDIDATE_JSON_LIMIT), recordingId = requireText(body.recordingId, 'Recording id', 120);
+    const recording = db.prepare('SELECT id,offset_ms,duration_ms FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
+    if (!recording) fail(404, 'Source recording not found for this meeting.', 'recording_not_found');
+    let sourceSegmentId = null;
+    if (body.sourceSegmentId !== undefined && body.sourceSegmentId !== null) {
+      sourceSegmentId = requireText(body.sourceSegmentId, 'Source segment id', 120);
+      const sourceSegment = db.prepare('SELECT recording_id FROM transcript_segments WHERE id=? AND meeting_id=?').get(sourceSegmentId, meetingId);
+      if (!sourceSegment || sourceSegment.recording_id !== recordingId) fail(400, 'Selected source segment does not belong to this recording.', 'invalid_candidate_source');
+    }
+    if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT) fail(400, `Candidate must contain between 1 and ${TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT} timed transcript segments.`, 'invalid_candidate');
+    const segments = body.segments.map((item) => {
+      const timestampMs = validTimestamp(item?.timestampMs);
+      const start = Number(recording.offset_ms) || 0, end = start + (Number(recording.duration_ms) || 0);
+      if (timestampMs < start || (recording.duration_ms > 0 && timestampMs > end)) fail(400, 'Candidate segment timestamp is outside its source recording.', 'invalid_candidate_timestamp');
+      return { timestampMs, speaker: optionalText(item?.speaker, 120) || '未標記', text: requireText(item?.text, 'Candidate transcript text', 20000) };
+    });
+    const candidateId = id(), createdAt = now();
+    db.prepare('INSERT INTO transcript_candidates (id,meeting_id,recording_id,source_segment_id,segments_json,created_at) VALUES (?,?,?,?,?,?)').run(candidateId, meetingId, recordingId, sourceSegmentId, JSON.stringify(segments), createdAt);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
+    return success(res, { candidate: mapTranscriptCandidate(db.prepare('SELECT * FROM transcript_candidates WHERE id=?').get(candidateId)) }, 201);
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/transcription-candidates\/([^/]+)\/adopt$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), candidateId = decodeURIComponent(match[2]);
+    meetingById(meetingId);
+    const candidate = db.prepare('SELECT * FROM transcript_candidates WHERE id=? AND meeting_id=?').get(candidateId, meetingId);
+    if (!candidate) fail(404, 'Transcript candidate not found for this meeting.', 'candidate_not_found');
+    const body = await readJSON(req), segmentIndex = Number(body.segmentIndex), candidateSegments = parseJSON(candidate.segments_json);
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= candidateSegments.length) fail(400, 'Candidate segment index is invalid.', 'invalid_candidate_segment');
+    const source = candidateSegments[segmentIndex], segmentId = id(), stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingAdoption = db.prepare('SELECT transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id=? AND segment_index=?').get(candidateId, segmentIndex);
+      if (existingAdoption) {
+        db.exec('COMMIT');
+        return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(existingAdoption.transcript_segment_id)) });
+      }
+      db.prepare("INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,'manual-candidate',?,?)")
+        .run(segmentId, meetingId, source.timestampMs, source.speaker || '未標記', source.text, candidate.recording_id, stamp);
+      db.prepare('INSERT INTO transcript_candidate_adoptions (id,candidate_id,segment_index,transcript_segment_id,created_at) VALUES (?,?,?,?,?)')
+        .run(id(), candidateId, segmentIndex, segmentId, stamp);
+      db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, meetingId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) }, 201);
+  }
   match = routeMatch(url, /^\/api\/segments\/([^/]+)$/);
   if (method === 'PATCH' && match) {
     const segmentId = decodeURIComponent(match[1]), old = db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId);
     if (!old) fail(404, 'Transcript segment not found.', 'not_found');
     const body = await readJSON(req), text = requireText(body.text, 'Transcript text', 20000), speaker = optionalText(body.speaker, 120) || '未標記';
-    db.prepare('UPDATE transcript_segments SET text=?,speaker=? WHERE id=?').run(text, speaker, segmentId);
-    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(now(), old.meeting_id);
+    const stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (old.text !== text || old.speaker !== speaker) {
+        db.prepare('INSERT INTO transcript_segment_revisions (id,segment_id,timestamp_ms,speaker,text,transcription_source,recording_id,archived_at) VALUES (?,?,?,?,?,?,?,?)')
+          .run(id(), segmentId, old.timestamp_ms, old.speaker, old.text, old.transcription_source, old.recording_id, stamp);
+        db.prepare('UPDATE transcript_segments SET text=?,speaker=? WHERE id=?').run(text, speaker, segmentId);
+        db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, old.meeting_id);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) });
   }
   match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/captures$/);

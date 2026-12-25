@@ -409,7 +409,6 @@ async function main(args = process.argv.slice(2)) {
         resourceMetrics: {
           cpu: 'Per-helper getrusage user/system CPU time inside whisper_full. CPU core-equivalent utilization is CPU time divided by inference wall time; CPU capacity share additionally divides by logical processor count.',
           gpu: 'Summed Metal command-buffer GPUStartTime-to-GPUEndTime duration from the pinned ggml-metal backend. Its ratio to helper inference wall time is a helper GPU busy-time proxy, not whole-device GPU utilization.',
-          energy: 'Watt-hour and battery-discharge readings are not required or inferred from CPU/GPU time.',
         },
       },
       summary: summarize(rows, options.repetitions, fixtures.length),

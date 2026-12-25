@@ -7,7 +7,6 @@ const {
   characterErrorRate,
   realTimeFactor,
   summarizeRuns,
-  energyReading,
   scoreHeldOutTerminology,
 } = require('../scripts/speech-benchmark.js');
 
@@ -36,13 +35,6 @@ test('RTF and repeated-run median/IQR use duration and completion-time samples',
   assert.equal(realTimeFactor(20000, 10000), 2);
   assert.throws(() => realTimeFactor(10, 0), /positive audio duration/);
   assert.deepEqual(summarizeRuns([1, 2, 3, 4, 5]), { count: 5, median: 3, q1: 2, q3: 4, iqr: 2 });
-});
-
-test('unavailable energy measurements stay null rather than becoming invented zeroes', () => {
-  assert.equal(energyReading(undefined), null);
-  assert.equal(energyReading(null), null);
-  assert.equal(energyReading(12.4), 12.4);
-  assert.throws(() => energyReading(-1), /non-negative/);
 });
 
 test('held-out terminology scoring deduplicates normalized glossary entries and counts overlaps independently', () => {
