@@ -427,7 +427,7 @@ async function handle(req, res) {
     catch (error) { fail(error.code === 'engine_unavailable' ? 503 : 502, error.message, error.code || 'engine_failed'); }
     const createdAt = now(), segments = [];
     const insert = db.prepare('INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,?,?,?)');
-    for (const item of output) {
+    for (const item of output.segments) {
       const timestampMs = validTimestamp(Number(recording.offset_ms) + item.timestampMs);
       const existing = db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? AND recording_id=? AND transcription_source=? AND timestamp_ms=? AND text=?').get(meetingId, recordingId, 'whisper-native', timestampMs, item.text);
       if (existing) { segments.push(mapSegment(existing)); continue; }
@@ -436,7 +436,7 @@ async function handle(req, res) {
       segments.push(mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)));
     }
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
-    return success(res, { segments });
+    return success(res, { segments, backend: output.backend });
   }
   match = routeMatch(url, /^\/api\/segments\/([^/]+)$/);
   if (method === 'PATCH' && match) {

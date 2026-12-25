@@ -485,17 +485,18 @@
     if(!state.nativeWhisperAvailable){toast('原生 Whisper 尚未設定 CLI 與模型。可直接使用下方「產生逐字稿」的本機 Web Whisper。',true);return;}
     const meetingId=state.meeting.id,recordings=[...(state.meeting.recordings||[])];
     if(!recordings.length){toast('原生辨識已完成。');return;}
-    state.transcriptionBusy=true;
+    state.transcriptionBusy=true;let cpuFallbackUsed=false;
     try{
       for(let index=0;index<recordings.length;index++){
         if(state.meeting?.id!==meetingId)break;
         state.transcriptionMessage=`原生本機辨識 ${index+1}/${recordings.length}…`;renderMeeting(state.route);
         const result=await api(`/api/meetings/${meetingId}/recordings/${encodeURIComponent(recordings[index].id)}/transcribe`,{method:'POST',body:json({language:'zh',terms:window.FlowmeetTranscriptionTerms?.readTerms(localStorage,state.meeting.projectId)||[]})});
+        cpuFallbackUsed ||= result.backend==='cpu-fallback';
         if(state.meeting?.id!==meetingId)return;
         const existing=new Set(state.meeting.segments.map(item=>item.id));
         state.meeting.segments.push(...result.segments.filter(item=>!existing.has(item.id)));
       }
-      toast('原生本機辨識完成。');
+      toast(cpuFallbackUsed?'原生 GPU 初始化失敗；已改用本機 CPU 完成辨識。':'原生本機辨識完成。');
     }catch(error){toast(`原生辨識未完成：${error.message}。原有錄音和逐字稿仍保留。`,true);}
     finally{state.transcriptionBusy=false;state.transcriptionMessage='';if(state.meeting?.id===meetingId){state.data=null;await render();}}
   }
