@@ -483,7 +483,7 @@ async function handle(req, res) {
   const p = url.pathname;
   if (method === 'GET' && p === '/api/live/token') {
     requireLiveHost(req);
-    if (req.headers.origin && !sameOriginRequest(req, PORT)) fail(403, 'Live speech token requests must come from this local Flowmeet page.', 'live_origin_rejected');
+    if (req.headers.origin && !sameOriginRequest(req, boundPort())) fail(403, 'Live speech token requests must come from this local Flowmeet page.', 'live_origin_rejected');
     return success(res, { token: liveSessionToken });
   }
   if (p.startsWith('/api/live/')) requireLiveRequest(req);
