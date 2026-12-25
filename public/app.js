@@ -934,7 +934,8 @@
       const provider=await ensureLiveAsrProvider(),sessionId=crypto.randomUUID();
       session={sessionId,meetingId:state.meeting.id,recordingId,pendingWrites:0,savedCount:0,hadError:false,completeReceived:false,finalized:false};
       state.liveSessions.set(sessionId,session);state.liveSessionId=sessionId;state.liveDraft='';state.liveStatus='載入模型…';
-      try{await provider.start({sessionId,meetingId:session.meetingId,recordingId,baseOffsetMs:Number(state.sessionOffset)||0,resumeAtMs:session.resumeAtMs});}catch(error){session.hadError=true;session.completeReceived=true;state.liveStatus=liveSttFailureMessage('startup');updateLiveTranscriptStatus();console.warn('Live ASR provider could not start',error);finalizeLiveSession(session);return false;}
+      const terms=window.FlowmeetTranscriptionTerms?.readTerms(localStorage,state.meeting.projectId)||[];
+      try{await provider.start({sessionId,meetingId:session.meetingId,recordingId,baseOffsetMs:Number(state.sessionOffset)||0,resumeAtMs:session.resumeAtMs,terms});}catch(error){session.hadError=true;session.completeReceived=true;state.liveStatus=liveSttFailureMessage('startup');updateLiveTranscriptStatus();console.warn('Live ASR provider could not start',error);finalizeLiveSession(session);return false;}
     }
     let context;
     try{

@@ -66,7 +66,9 @@ test('native adapter uses a same-origin token, rebases audio and emits absolute 
     return { ok:true, json:async()=>({accepted:true}) };
   };
   const provider = await createNativeProvider({ fetchImpl, onMessage:(message)=>messages.push(message) });
-  await provider.start({ sessionId:'native1', meetingId:'meeting', recordingId:'recording', baseOffsetMs:8700 });
+  await provider.start({ sessionId:'native1', meetingId:'meeting', recordingId:'recording', baseOffsetMs:8700, terms:['Flowmeet','專案'] });
+  const startRequest=requests.find((request)=>request.url==='/api/live/sessions');
+  assert.deepEqual(JSON.parse(startRequest.options.body).terms, ['Flowmeet','專案']);
   assert.equal(provider.pushAudio({ sessionId:'native1', samples:new Float32Array([0.25]), elapsedMs:9700 }), true);
   await new Promise((resolve)=>setTimeout(resolve,0));
   const audioRequest = requests.find((request)=>request.url.endsWith('/audio'));

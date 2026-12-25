@@ -80,12 +80,12 @@
       this.closed = false;
     }
 
-    async start({ sessionId, meetingId, recordingId, baseOffsetMs = 0, resumeAtMs }) {
+    async start({ sessionId, meetingId, recordingId, baseOffsetMs = 0, resumeAtMs, terms = [] }) {
       this.#assertOpen();
       if (!sessionId || !meetingId || !recordingId) throw new TypeError('Live ASR session identifiers are required.');
       if (this.sessions.has(sessionId)) throw new Error('Live ASR session has already started.');
       const base = Number.isSafeInteger(resumeAtMs) ? resumeAtMs : baseOffsetMs;
-      const response = await this.#request('/api/live/sessions', { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify({ sessionId, meetingId, recordingId, baseOffsetMs: base }) });
+      const response = await this.#request('/api/live/sessions', { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify({ sessionId, meetingId, recordingId, baseOffsetMs: base, terms }) });
       if (!response.ok) throw await this.#error(response, 'Native live speech could not start.');
       const result = await response.json();
       const session = { sessionId, meetingId, recordingId, baseOffsetMs: base, queue: [], queuedBytes: 0, maxQueueBytes: result.maxAudioQueueBytes || 262144, pumping: false, status: 'running', controller: new AbortController(), streamController: new AbortController() };
