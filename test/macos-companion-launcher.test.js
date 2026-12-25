@@ -117,11 +117,14 @@ test('companion bootstrap exchanges a one-time launch token for a local session'
       body: JSON.stringify({ token: 'b'.repeat(64) }),
     });
     assert.equal(invalidExchange.status, 403);
-    const exchange = await fetch(`${url.origin}/__local/session`, {
+    const concurrentExchanges = await Promise.all([1, 2].map(() => fetch(`${url.origin}/__local/session`, {
       method: 'POST',
       headers: { origin: url.origin, 'content-type': 'application/json' },
       body: JSON.stringify({ token }),
-    });
+    })));
+    assert.deepEqual(concurrentExchanges.map(response => response.status).sort(), [200, 403]);
+    const exchange = concurrentExchanges.find(response => response.status === 200);
+    assert.ok(exchange);
     assert.equal(exchange.status, 200);
     const { sessionToken } = await exchange.json();
     assert.match(sessionToken, /^[a-f0-9]{64}$/);

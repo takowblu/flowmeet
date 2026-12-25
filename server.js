@@ -22,6 +22,7 @@ const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
 let companionBootstrapUsed = false;
+let companionBootstrapExchangePending = false;
 let companionSessionToken = '';
 
 class HttpError extends Error {
@@ -88,22 +89,27 @@ async function companionRequestBlocked(req, res, url) {
     return true;
   }
   if ((req.method || 'GET') === 'POST' && url.pathname === '/__local/session') {
-    if (origin !== expectedOrigin || companionBootstrapUsed) {
+    if (origin !== expectedOrigin || companionBootstrapUsed || companionBootstrapExchangePending) {
       send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid or already used.' } });
       return true;
     }
+    // Reserve the one-time exchange before the first await so concurrent requests cannot both pass.
+    companionBootstrapExchangePending = true;
     let body;
     try { body = await readJSON(req, 4096); }
     catch (error) {
+      companionBootstrapExchangePending = false;
       if (error instanceof HttpError) send(res, error.status, { error: { code: error.code, message: error.message } });
       else send(res, 400, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
       return true;
     }
     if (!secretMatches(body.token, COMPANION_LOCAL_TOKEN)) {
+      companionBootstrapExchangePending = false;
       send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
       return true;
     }
     companionBootstrapUsed = true;
+    companionBootstrapExchangePending = false;
     companionSessionToken = randomBytes(32).toString('hex');
     send(res, 200, { sessionToken: companionSessionToken });
     return true;
