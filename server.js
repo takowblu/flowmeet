@@ -9,6 +9,7 @@ const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
 const { createLiveWhisperSessionManager } = require('./lib/live-whisper-session-manager');
+const { createLiveEventSubscriber } = require('./lib/live-whisper-event-stream');
 const { isLoopbackHost, sameOriginRequest, hasSessionToken } = require('./lib/live-whisper-security');
 const whisperNative = createWhisperNativeAdapter();
 const liveWhisper = createLiveWhisperSessionManager();
@@ -373,35 +374,8 @@ async function handle(req, res) {
     const session = liveWhisper.getSession(liveSessionId(decodeURIComponent(liveMatch[1])));
     if (!session) fail(404, 'Live speech session is unavailable.', 'live_session_missing');
     res.writeHead(200, { 'content-type':'text/event-stream; charset=utf-8', 'cache-control':'no-store', connection:'keep-alive', 'x-accel-buffering':'no', 'x-content-type-options':'nosniff' });
-    const pending = [];
-    let pendingBytes = 0, blocked = false, overflow = false;
-    const write = (event) => {
-      if (res.destroyed || res.writableEnded || overflow) return;
-      const line = `data:${JSON.stringify({ ...event, meetingId:session.meetingId, recordingId:session.recordingId })}\n\n`;
-      if (blocked) {
-        if (pending.length >= 128 || pendingBytes + Buffer.byteLength(line) > LIVE_EVENT_QUEUE_LIMIT) { overflow = true; return; }
-        pending.push(line);
-        pendingBytes += Buffer.byteLength(line);
-        return;
-      }
-      if (!res.write(line)) blocked = true;
-    };
-    const onDrain = () => {
-      blocked = false;
-      while (pending.length && !blocked) { const line = pending.shift(); pendingBytes -= Buffer.byteLength(line); if (!res.write(line)) blocked = true; }
-      if (overflow && !blocked && !pending.length) { res.write(`data:${JSON.stringify({ type:'error', code:'event_stream_overflow', message:'Native live event consumer fell behind.' })}\n\n`); cleanup(); res.end(); }
-    };
-    for (const event of session.history) write(event);
-    const onEvent = (event) => write(event);
-    const onTerminal = (event) => { if (event.type === 'cancelled') onEvent(event); cleanup(); res.end(); };
-    const cleanup = () => { session.events.off('event', onEvent); session.events.off('terminal', onTerminal); clearInterval(heartbeat); };
-    if (session.terminal) { res.end(); return; }
-    session.events.on('event', onEvent);
-    session.events.once('terminal', onTerminal);
-    res.on('drain', onDrain);
-    const heartbeat = setInterval(() => { if (!res.destroyed && !res.writableEnded) res.write(': keep-alive\n\n'); }, 15000);
-    heartbeat.unref?.();
-    req.on('aborted', cleanup); res.on('close', cleanup);
+    const cleanup = createLiveEventSubscriber(session, res, { maxQueueBytes:LIVE_EVENT_QUEUE_LIMIT });
+    req.on('aborted', cleanup);
     return;
   }
   liveMatch = routeMatch(url, /^\/api\/live\/sessions\/([^/]+)\/audio$/);
@@ -752,6 +726,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
 });
 function shutdown() {
+  liveWhisper.close();
   server.close(() => { db.close(); process.exit(0); });
   setTimeout(() => process.exit(1), 5000).unref();
 }

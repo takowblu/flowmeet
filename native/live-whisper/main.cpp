@@ -210,6 +210,10 @@ private:
 }
 
 int main(int argc, char ** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--protocol-version") {
+        std::cout << "flowmeet-whisper-framed-v1\n";
+        return 0;
+    }
     if (argc != 3) {
         std::cerr << "usage: flowmeet-whisper-live MODEL_PATH auto|cpu|metal\n";
         return 64;

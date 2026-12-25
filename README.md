@@ -35,7 +35,7 @@ The native CLI and model are not bundled or downloaded by Flowmeet. If either se
 
 ### Optional native live transcription
 
-For local live recognition, first build the persistent helper with `npm run build:live-whisper`, then set `FLOWMEET_WHISPER_LIVE_HELPER` to the built executable and `FLOWMEET_WHISPER_MODEL` to a local GGML model. If both files are available, Flowmeet selects the native live provider; otherwise live capture stays on the existing browser provider. Native audio stays on the Mac. The browser recorder continues saving independently if recognition fails or its queue fills. See [the macOS speech notes](docs/MACOS_SPEECH.md) for the helper protocol, limits, and cancellation behavior.
+For local live recognition, first build the persistent helper with `npm run build:live-whisper`, then set `FLOWMEET_WHISPER_LIVE_HELPER` to the built executable and `FLOWMEET_WHISPER_MODEL` to a local GGML model. Flowmeet checks the helper's protocol version and model readability before advertising native live availability; otherwise live capture stays on the existing browser provider. Native audio stays on the Mac. The browser recorder continues saving independently if recognition fails or its queue fills. See [the macOS speech notes](docs/MACOS_SPEECH.md) for the helper protocol, limits, and cancellation behavior.
 
 Saved project vocabulary is sent as a bounded, local `--prompt` argument to whisper.cpp only. Whisper treats this as a soft textual bias, so spelling is not guaranteed. The browser Web Whisper path remains unchanged because the pinned Transformers.js API does not expose a supported prompt option.
 

@@ -38,7 +38,7 @@ The helper process loads one model and then accepts bounded binary frames. Each 
 
 The local Node service launches one persistent helper when the first native live session starts. It exposes same-origin session, audio, stop, cancel, and event-stream routes protected by a random process-start token plus strict loopback Host and Origin checks. Audio and event queues have fixed limits; overflow reports a recognition error while the independent MediaRecorder path continues saving recording chunks. Stop waits for the final helper event. Cancel terminates the helper because whisper.cpp's synchronous decode cannot read a cancellation frame while inference is running; the service sends SIGTERM and escalates to SIGKILL if needed. Starting another session waits for the old process to exit.
 
-`liveStreaming.available` stays false unless an executable helper and local model file both exist. Configure them with:
+`liveStreaming.available` stays false unless an executable helper passes the `--protocol-version` probe for `flowmeet-whisper-framed-v1` and a readable local model file exists. A helper that merely exists but does not answer the probe remains unavailable. Configure the verified helper and model with:
 
 ```sh
 FLOWMEET_WHISPER_LIVE_HELPER="$PWD/build/live-whisper/flowmeet-whisper-live" \
