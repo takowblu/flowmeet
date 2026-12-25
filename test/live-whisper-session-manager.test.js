@@ -14,12 +14,15 @@ function eventFrame(type, value = {}) {
   return Buffer.concat([header, payload]);
 }
 
-function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = false, hangOnKill = false, suppressSpawn = false } = {}) {
+function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = false, hangOnKill = false, suppressSpawn = false, earlyError = null } = {}) {
   const child = new EventEmitter();
   child.exitCode = null; child.killed = false;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = new EventEmitter(); child.stdin.destroyed = false; child.frames = [];
-  if (!suppressSpawn) queueMicrotask(() => child.emit('spawn'));
+  if (!suppressSpawn) queueMicrotask(() => {
+    child.emit('spawn');
+    if (earlyError) { child.stdout.emit('data', eventFrame('error', earlyError)); child.exitCode=1; child.emit('exit',1,null); child.emit('close',1,null); }
+  });
   child.stdin.write = (frame, callback) => {
     child.frames.push(Buffer.from(frame));
     const parsed = decodeFrames(frame).frames[0];
@@ -160,9 +163,19 @@ test('buffered stdout from a retired child cannot enter the replacement session'
   manager.cancel('stdout-old');
   await manager.start({ sessionId:'stdout-new' });
   old.stdout.emit('data', eventFrame('final', { timestampMs:3, endMs:4, text:'late old output' }));
+  old.stdout.emit('data', eventFrame('error', { code:'late_old_error', message:'stale error' }));
   children[1].stdout.emit('data', eventFrame('partial', { timestampMs:5, endMs:6, text:'new output' }));
   const history = manager.getSession('stdout-new').history;
   assert.equal(history.some((event)=>event.text==='late old output'), false);
+  assert.equal(history.some((event)=>event.code==='late_old_error'), false);
   assert.equal(history.some((event)=>event.text==='new output'), true);
+  manager.close();
+});
+
+test('helper model error emitted immediately after spawn rejects without an active-session crash', async (t) => {
+  const { manager, children } = configured(t, { earlyError:{ code:'model_load_failed', message:'Model could not load.' } });
+  await assert.rejects(manager.start({ sessionId:'early-model-error' }), { code:'model_load_failed' });
+  assert.equal(manager.getSession('early-model-error'), null);
+  assert.equal(children[0].frames.length, 0);
   manager.close();
 });
