@@ -7,7 +7,7 @@ This is a narrow Intel-only runtime measurement for #21. It is not evidence of m
 - MacBookPro14,3, Intel Core i7-7820HQ, macOS 13.7.6 (22H625), Radeon Pro 560.
 - whisper.cpp 1.9.6-dev, source revision `c331e9ca30b539cb5104150cabd654b6d6cd011c`.
 - Model: `ggml-base-q5_1.bin`, SHA-256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`.
-- Dataset: 12 short clips from the Common Voice 19 zh-TW test split (CC0-1.0), 45.036 seconds total. Audio stayed outside the repository; the JSON records clip hashes.
+- Dataset: 12 short clips from the Common Voice 19 zh-TW test split (CC0-1.0), 45.036 seconds total. The checked-in fixtures under `test/fixtures/speech-benchmark/` are verified against the per-file hashes in the JSON manifest.
 - Five cold CLI processes per clip and backend, alternating CPU and Metal. Each process used `zh`, four threads, and wall time from spawn to exit, including model startup.
 - CPU used `-ng`. Metal used the default GPU route with `GGML_METAL_SHARED_BUFFERS_ENABLE=1`; the run was executed outside the restricted sandbox on the Radeon Pro 560.
 - Host was connected to AC. Energy, GPU power, and battery change were not measured.
