@@ -1,0 +1,43 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal.m b/ggml/src/ggml-metal/ggml-metal.m
+index 4e7f373..29dd350 100644
+--- a/ggml/src/ggml-metal/ggml-metal.m
++++ b/ggml/src/ggml-metal/ggml-metal.m
+@@ -8,6 +8,10 @@
+ 
+ #import <Metal/Metal.h>
+ 
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++
+ #undef MIN
+ #undef MAX
+ #define MIN(a, b) ((a) < (b) ? (a) : (b))
+@@ -5263,6 +5267,27 @@ static enum ggml_status ggml_metal_graph_compute(
+             [next_buffer commit];
+         }
+ 
++        // Optional per-command-buffer GPU execution timing for Flowmeet benchmark runs.
++        // MTLCommandBuffer GPU timestamps are available after waitUntilCompleted and do
++        // not require privileged system-wide power sampling.
++        if (getenv("FLOWMEET_METAL_RESOURCE_METRICS") != NULL) {
++            for (int cb_idx = 0; cb_idx <= n_cb; ++cb_idx) {
++                id<MTLCommandBuffer> cmd_buf = ctx->cmd_bufs[cb_idx].obj;
++                if (!cmd_buf) {
++                    continue;
++                }
++                if (@available(macOS 10.15, *)) {
++                    const double gpu_start = [cmd_buf GPUStartTime];
++                    const double gpu_end = [cmd_buf GPUEndTime];
++                    if (gpu_start > 0.0 && gpu_end > gpu_start) {
++                        const uint64_t gpu_time_ns = (uint64_t)((gpu_end - gpu_start) * 1000000000.0);
++                        fprintf(stderr, "FLOWMEET_METAL_GPU_COMMAND_BUFFER_NS=%llu\n",
++                                (unsigned long long)gpu_time_ns);
++                    }
++                }
++            }
++        }
++
+         if (!should_capture && ctx->capture_started) {
+             [ctx->capture_scope endScope];
+             [[MTLCaptureManager sharedCaptureManager] stopCapture];

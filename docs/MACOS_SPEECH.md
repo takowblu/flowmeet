@@ -10,7 +10,11 @@ Build or install whisper.cpp separately for the host architecture. `FLOWMEET_WHI
 
 ## Current limits
 
-One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. Apple Silicon remains untested. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
+One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
+
+A paired Intel/arm64 live-helper run on GitHub-hosted macOS 15 VMs found lower median CPU wall time than Metal on both runners for this small CC0 read-speech sample. On the M1 VM, CPU/Metal median corpus wall times were 21.21/70.92 seconds; Metal GPU command-buffer time was 17.96 seconds, or 33.4% of helper inference wall time. On the Intel VM, CPU/Metal median corpus wall times were 34.65/106.15 seconds; Metal GPU command-buffer time was 19.36 seconds, or 20.1% of helper inference wall time. See the [paired hosted-VM benchmark report](speech-benchmark-paired-hosted-vms-2026-12-25.md) and [PR #40 Actions artifacts](https://github.com/takowblu/flowmeet/actions/runs/51758575472). These are virtual-runner results, not physical Mac or representative meeting results.
+
+The updated benchmark records helper-process CPU user/system time and CPU capacity share, plus completed Metal command-buffer GPU time and its share of inference wall time when Metal timestamps are available. These are resource-use proxies; the GPU ratio describes this helper's Metal command buffers, not whole-device utilization. No watt-hour or battery-discharge reading is required or inferred.
 
 Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper does not guarantee spelling, and the browser Web Whisper path does not accept a prompt through the pinned Transformers.js API. A same-sample prompt experiment is documented with its leakage caveat in the benchmark report.
 
@@ -19,7 +23,7 @@ Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper do
 - Detect OS, architecture, authorization and locale/model availability at runtime.
 - Never label recognition as offline unless the selected engine confirms it.
 - Do not silently send audio to a network service when offline recognition is unavailable.
-- Keep any helper on loopback, validate Host and Origin, require a per-install token, cap request size and support cancellation.
+- Keep any helper on loopback, validate Host and Origin, require a fresh one-time launch token exchanged for a per-launch browser session, cap request size and support cancellation.
 - Preserve recording chunks and exports if transcription fails.
 
 The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Live capture continues to use the existing browser path.
@@ -50,4 +54,4 @@ The provider rebases meeting offsets to a zero-based helper session timeline, th
 
 ## Validation
 
-Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time/utilization, GPU command-buffer time, and available helper GPU utilization proxy. No battery discharge, power, or watt-hour measurement is required, and CPU/GPU metrics are not converted to energy. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, physical Apple Silicon, and failure cases.
+Compare native and browser transcription with the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time and CPU utilization. When Metal is enabled, also report helper GPU command-buffer time and its share of helper wall time; this is a proxy for helper GPU use, not whole-device GPU utilization. A host platform probe is not evidence of engine availability or transcription quality. Apple Silicon results require physical Apple Silicon hardware; hosted arm64 VM results do not prove user-device performance. Do not collect battery, power, or watt-hour metrics, and do not convert CPU/GPU resource proxies into energy claims. Issue #21 remains open for representative meeting audio, physical M-series behavior, and failure cases.

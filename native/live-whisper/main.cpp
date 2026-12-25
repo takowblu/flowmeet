@@ -1,6 +1,7 @@
 #include "whisper.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <sys/resource.h>
 #include <thread>
 #include <vector>
 
@@ -29,6 +31,11 @@ constexpr size_t WINDOW_SAMPLES = 10 * SAMPLE_RATE;
 constexpr size_t MAX_SAMPLES = 30 * SAMPLE_RATE;
 constexpr size_t STEP_SAMPLES = 3 * SAMPLE_RATE;
 constexpr int64_t KEEP_MS = 1500;
+
+double timevalMs(const timeval & value) {
+    return static_cast<double>(value.tv_sec) * 1000.0
+        + static_cast<double>(value.tv_usec) / 1000.0;
+}
 
 bool readExact(char * target, size_t size) {
     std::cin.read(target, static_cast<std::streamsize>(size));
@@ -100,6 +107,10 @@ public:
         totalSamples_ = 0;
         decodedSamples_ = 0;
         lastFinalEndMs_ = 0;
+        cpuUserMs_ = 0.0;
+        cpuSystemMs_ = 0.0;
+        inferenceWallMs_ = 0.0;
+        cpuMetricsAvailable_ = true;
         active_ = true;
         writeFrame(EVENT_READY, "{\"engine\":\"whisper.cpp\",\"backendRequested\":\"" + jsonEscape(backend_) + "\",\"sampleRate\":16000}");
         return true;
@@ -137,7 +148,21 @@ public:
         if (audio_.size() >= SAMPLE_RATE && !decode(true)) return false;
         active_ = false;
         audio_.clear();
-        writeFrame(EVENT_COMPLETE, "{}");
+        const unsigned logicalCpuCount = std::max(1u, std::thread::hardware_concurrency());
+        const double cpuTimeMs = cpuUserMs_ + cpuSystemMs_;
+        const double cpuCoreEquivalentUtilizationPercent = inferenceWallMs_ > 0.0
+            ? cpuTimeMs / inferenceWallMs_ * 100.0
+            : 0.0;
+        const double cpuCapacitySharePercent = cpuCoreEquivalentUtilizationPercent / logicalCpuCount;
+        writeFrame(EVENT_COMPLETE,
+            "{\"cpuMetricsAvailable\":" + std::string(cpuMetricsAvailable_ ? "true" : "false")
+            + ",\"cpuUserMs\":" + std::to_string(cpuUserMs_)
+            + ",\"cpuSystemMs\":" + std::to_string(cpuSystemMs_)
+            + ",\"cpuTimeMs\":" + std::to_string(cpuTimeMs)
+            + ",\"inferenceWallMs\":" + std::to_string(inferenceWallMs_)
+            + ",\"logicalCpuCount\":" + std::to_string(logicalCpuCount)
+            + ",\"cpuCoreEquivalentUtilizationPercent\":" + std::to_string(cpuCoreEquivalentUtilizationPercent)
+            + ",\"cpuCapacitySharePercent\":" + std::to_string(cpuCapacitySharePercent) + "}");
         return true;
     }
 
@@ -161,7 +186,21 @@ private:
         params.print_realtime = false;
         params.print_timestamps = false;
         params.initial_prompt = prompt_.empty() ? nullptr : prompt_.c_str();
-        if (whisper_full(context_, params, audio_.data(), static_cast<int>(audio_.size())) != 0) {
+        struct rusage usageBefore {};
+        struct rusage usageAfter {};
+        const bool haveUsageBefore = getrusage(RUSAGE_SELF, &usageBefore) == 0;
+        const auto inferenceStart = std::chrono::steady_clock::now();
+        const int inferenceResult = whisper_full(context_, params, audio_.data(), static_cast<int>(audio_.size()));
+        const auto inferenceEnd = std::chrono::steady_clock::now();
+        const bool haveUsageAfter = getrusage(RUSAGE_SELF, &usageAfter) == 0;
+        inferenceWallMs_ += std::chrono::duration<double, std::milli>(inferenceEnd - inferenceStart).count();
+        if (haveUsageBefore && haveUsageAfter) {
+            cpuUserMs_ += timevalMs(usageAfter.ru_utime) - timevalMs(usageBefore.ru_utime);
+            cpuSystemMs_ += timevalMs(usageAfter.ru_stime) - timevalMs(usageBefore.ru_stime);
+        } else {
+            cpuMetricsAvailable_ = false;
+        }
+        if (inferenceResult != 0) {
             return emitError("inference_failed", "whisper.cpp could not decode this live window.");
         }
         const int64_t windowEndMs = static_cast<int64_t>(totalSamples_ * 1000 / SAMPLE_RATE);
@@ -205,6 +244,10 @@ private:
     uint64_t totalSamples_ = 0;
     uint64_t decodedSamples_ = 0;
     int64_t lastFinalEndMs_ = 0;
+    double cpuUserMs_ = 0.0;
+    double cpuSystemMs_ = 0.0;
+    double inferenceWallMs_ = 0.0;
+    bool cpuMetricsAvailable_ = true;
     bool active_ = false;
 };
 }

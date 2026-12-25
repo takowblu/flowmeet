@@ -82,6 +82,39 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS segments_meeting_time_idx ON transcript_segments(meeting_id, timestamp_ms);
 
+  CREATE TABLE IF NOT EXISTS transcript_segment_revisions (
+    id TEXT PRIMARY KEY,
+    segment_id TEXT NOT NULL REFERENCES transcript_segments(id) ON DELETE CASCADE,
+    timestamp_ms INTEGER NOT NULL DEFAULT 0,
+    speaker TEXT NOT NULL DEFAULT '未標記',
+    text TEXT NOT NULL,
+    transcription_source TEXT,
+    recording_id TEXT,
+    archived_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS transcript_segment_revisions_idx ON transcript_segment_revisions(segment_id, archived_at, id);
+
+  CREATE TABLE IF NOT EXISTS transcript_candidates (
+    id TEXT PRIMARY KEY,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    recording_id TEXT NOT NULL REFERENCES meeting_recordings(id) ON DELETE CASCADE,
+    source_segment_id TEXT REFERENCES transcript_segments(id) ON DELETE SET NULL,
+    segments_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS transcript_candidates_meeting_idx ON transcript_candidates(meeting_id, created_at, id);
+
+  CREATE TABLE IF NOT EXISTS transcript_candidate_adoptions (
+    id TEXT PRIMARY KEY,
+    candidate_id TEXT NOT NULL REFERENCES transcript_candidates(id) ON DELETE CASCADE,
+    segment_index INTEGER NOT NULL CHECK (segment_index >= 0),
+    transcript_segment_id TEXT NOT NULL REFERENCES transcript_segments(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    UNIQUE(candidate_id, segment_index),
+    UNIQUE(transcript_segment_id)
+  );
+  CREATE INDEX IF NOT EXISTS transcript_candidate_adoptions_candidate_idx ON transcript_candidate_adoptions(candidate_id, segment_index);
+
   CREATE TABLE IF NOT EXISTS captures (
     id TEXT PRIMARY KEY,
     meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
@@ -131,6 +164,8 @@ if (!chunkColumns.has('timestamp_ms')) db.exec('ALTER TABLE recording_chunks ADD
 const segmentColumns = new Set(db.prepare('PRAGMA table_info(transcript_segments)').all().map((column) => column.name));
 if (!segmentColumns.has('transcription_source')) db.exec('ALTER TABLE transcript_segments ADD COLUMN transcription_source TEXT');
 if (!segmentColumns.has('recording_id')) db.exec('ALTER TABLE transcript_segments ADD COLUMN recording_id TEXT');
+const candidateColumns = new Set(db.prepare('PRAGMA table_info(transcript_candidates)').all().map((column) => column.name));
+if (!candidateColumns.has('source_segment_id')) db.exec('ALTER TABLE transcript_candidates ADD COLUMN source_segment_id TEXT REFERENCES transcript_segments(id) ON DELETE SET NULL');
 
 function now() { return new Date().toISOString(); }
 function seedIfEmpty() {

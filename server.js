@@ -3,8 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
-const { randomUUID } = require('node:crypto');
-const { randomBytes } = require('node:crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
@@ -19,10 +18,19 @@ const liveSessionToken = randomBytes(32).toString('hex');
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4173);
+const COMPANION_LOCAL_TOKEN = process.env.FLOWMEET_LOCAL_TOKEN || '';
+if (COMPANION_LOCAL_TOKEN && !/^[a-f0-9]{64}$/.test(COMPANION_LOCAL_TOKEN)) {
+  throw new Error('FLOWMEET_LOCAL_TOKEN must be 32 random bytes encoded as lowercase hex.');
+}
 const JSON_LIMIT = 1024 * 1024;
+const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
+const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
 const LIVE_EVENT_QUEUE_LIMIT = 512 * 1024;
+let companionBootstrapUsed = false;
+let companionBootstrapExchangePending = false;
+let companionSessionToken = '';
 
 class HttpError extends Error {
   constructor(status, message, code = 'request_error') { super(message); this.status = status; this.code = code; }
@@ -33,6 +41,104 @@ const trim = (value, max = 500) => typeof value === 'string' ? value.trim().slic
 const optionalText = (value, max = 160) => trim(value, max) || null;
 const parseJSON = (value, fallback = []) => { try { return JSON.parse(value); } catch { return fallback; } };
 const boolString = (value) => value;
+
+function secretMatches(candidate, expected) {
+  if (typeof candidate !== 'string' || !expected) return false;
+  const actual = Buffer.from(candidate);
+  const secret = Buffer.from(expected);
+  return actual.length === secret.length && timingSafeEqual(actual, secret);
+}
+
+function companionBootstrapPage(res) {
+  const page = `<!doctype html><meta charset="utf-8"><title>Opening Flowmeet</title><p>Opening Flowmeet…</p><script>
+    (async () => {
+      const token = location.hash.slice(1);
+      history.replaceState(null, '', location.pathname);
+      if (!/^[a-f0-9]{64}$/.test(token)) { document.body.textContent = 'Flowmeet launch token is missing.'; return; }
+      try {
+        const response = await fetch('/__local/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (!response.ok) throw new Error('session exchange failed');
+        const session = await response.json();
+        sessionStorage.setItem('flowmeet.localSessionToken', session.sessionToken);
+        location.replace('/');
+      } catch { document.body.textContent = 'Could not open the local Flowmeet session. Please relaunch Flowmeet.'; }
+    })();
+  </script>`;
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': Buffer.byteLength(page),
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(page);
+}
+
+function boundPort() {
+  const address = server.address();
+  return address && typeof address === 'object' ? address.port : PORT;
+}
+
+async function companionRequestBlocked(req, res, url) {
+  if (!COMPANION_LOCAL_TOKEN) return false;
+  const expectedHost = `127.0.0.1:${boundPort()}`;
+  const expectedOrigin = `http://${expectedHost}`;
+  if (!expectedHost || req.headers.host !== expectedHost) {
+    send(res, 403, { error: { code: 'invalid_local_host', message: 'The local service only accepts its bound loopback host.' } });
+    return true;
+  }
+  const origin = req.headers.origin;
+  if ((origin && origin !== expectedOrigin)
+      || (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || '') && origin !== expectedOrigin)) {
+    send(res, 403, { error: { code: 'invalid_local_origin', message: 'The request origin is not the Flowmeet local app.' } });
+    return true;
+  }
+
+  if ((req.method || 'GET') === 'GET' && url.pathname === '/__local/bootstrap') {
+    companionBootstrapPage(res);
+    return true;
+  }
+  if ((req.method || 'GET') === 'POST' && url.pathname === '/__local/session') {
+    if (origin !== expectedOrigin || companionBootstrapUsed || companionBootstrapExchangePending) {
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid or already used.' } });
+      return true;
+    }
+    // Reserve the one-time exchange before the first await so concurrent requests cannot both pass.
+    companionBootstrapExchangePending = true;
+    let body;
+    try { body = await readJSON(req, 4096); }
+    catch (error) {
+      companionBootstrapExchangePending = false;
+      if (error instanceof HttpError) send(res, error.status, { error: { code: error.code, message: error.message } });
+      else send(res, 400, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    if (!secretMatches(body.token, COMPANION_LOCAL_TOKEN)) {
+      companionBootstrapExchangePending = false;
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    companionBootstrapUsed = true;
+    companionBootstrapExchangePending = false;
+    companionSessionToken = randomBytes(32).toString('hex');
+    send(res, 200, { sessionToken: companionSessionToken });
+    return true;
+  }
+
+  // Static app assets are public code; only data and audio API routes need a session.
+  if (!url.pathname.startsWith('/api/')) return false;
+
+  const authorization = req.headers.authorization || '';
+  const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const healthCheck = (req.method || 'GET') === 'GET' && url.pathname === '/api/bootstrap';
+  if (!secretMatches(bearer, companionSessionToken)
+      && !(healthCheck && !companionBootstrapUsed && secretMatches(bearer, COMPANION_LOCAL_TOKEN))) {
+    send(res, 401, { error: { code: 'local_auth_required', message: 'A Flowmeet companion session is required.' } });
+    return true;
+  }
+  return false;
+}
 
 function send(res, status, payload, headers = {}) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -48,10 +154,10 @@ function send(res, status, payload, headers = {}) {
 function success(res, payload, status = 200) { send(res, status, payload); }
 
 function requireLiveHost(req) {
-  if (!isLoopbackHost(req.headers.host, PORT)) fail(403, 'Live speech is available only on the local Flowmeet address.', 'live_host_rejected');
+  if (!isLoopbackHost(req.headers.host, boundPort())) fail(403, 'Live speech is available only on the local Flowmeet address.', 'live_host_rejected');
 }
 function requireLiveRequest(req) {
-  if (!sameOriginRequest(req, PORT)) fail(403, 'Live speech requests must come from this local Flowmeet page.', 'live_origin_rejected');
+  if (!sameOriginRequest(req, boundPort())) fail(403, 'Live speech requests must come from this local Flowmeet page.', 'live_origin_rejected');
   if (!hasSessionToken(liveSessionToken, req.headers['x-flowmeet-live-token'])) fail(403, 'Live speech session token is invalid.', 'live_token_rejected');
 }
 function liveSessionId(value) {
@@ -80,8 +186,8 @@ async function readBody(req, limit = JSON_LIMIT) {
   if (tooLarge) fail(413, 'Request body is too large.', 'body_too_large');
   return Buffer.concat(chunks);
 }
-async function readJSON(req) {
-  const raw = await readBody(req);
+async function readJSON(req, limit = JSON_LIMIT) {
+  const raw = await readBody(req, limit);
   if (!raw.length) return {};
   const contentType = String(req.headers['content-type'] || '');
   if (!contentType.includes('application/json')) fail(415, 'Expected application/json.', 'unsupported_media_type');
@@ -191,7 +297,25 @@ function mapMeeting(row) {
   };
 }
 function mapSegment(row) {
-  return { id: row.id, meetingId: row.meeting_id, timestampMs: row.timestamp_ms, speaker: row.speaker, text: row.text, transcriptionSource: row.transcription_source || null, recordingId: row.recording_id || null, createdAt: row.created_at };
+  const revisions = db.prepare('SELECT * FROM transcript_segment_revisions WHERE segment_id=? ORDER BY archived_at,id').all(row.id).map(mapRevision);
+  return mapSegmentWithRevisions(row, revisions);
+}
+function mapRevision(revision) {
+  return { id: revision.id, timestampMs: revision.timestamp_ms, speaker: revision.speaker, text: revision.text,
+    transcriptionSource: revision.transcription_source || null, recordingId: revision.recording_id || null, archivedAt: revision.archived_at };
+}
+function mapSegmentWithRevisions(row, revisions) {
+  return { id: row.id, meetingId: row.meeting_id, timestampMs: row.timestamp_ms, speaker: row.speaker, text: row.text, transcriptionSource: row.transcription_source || null, recordingId: row.recording_id || null, createdAt: row.created_at, revisions };
+}
+function mapSegments(rows) {
+  if (!rows.length) return [];
+  const revisionsBySegment = new Map(rows.map((row) => [row.id, []]));
+  for (let index = 0; index < rows.length; index += 500) {
+    const batch = rows.slice(index, index + 500), placeholders = batch.map(() => '?').join(',');
+    const revisions = db.prepare(`SELECT * FROM transcript_segment_revisions WHERE segment_id IN (${placeholders}) ORDER BY archived_at,id`).all(...batch.map((row) => row.id));
+    for (const revision of revisions) revisionsBySegment.get(revision.segment_id)?.push(mapRevision(revision));
+  }
+  return rows.map((row) => mapSegmentWithRevisions(row, revisionsBySegment.get(row.id)));
 }
 function mapCapture(row) {
   return { id: row.id, meetingId: row.meeting_id, type: row.type, text: row.text, timestampMs: row.timestamp_ms, speaker: row.speaker, status: row.status, assignee: row.assignee, dueDate: row.due_date, taskId: row.task_id, createdAt: row.created_at, updatedAt: row.updated_at };
@@ -225,9 +349,25 @@ function bootstrap() {
 
 function meetingDetail(meetingId) {
   const meeting = mapMeeting(meetingById(meetingId));
-  meeting.segments = db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapSegment);
+  meeting.segments = mapSegments(db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId));
   meeting.captures = db.prepare('SELECT * FROM captures WHERE meeting_id=? ORDER BY timestamp_ms,id').all(meetingId).map(mapCapture);
+  meeting.transcriptionCandidates = mapTranscriptCandidates(db.prepare('SELECT * FROM transcript_candidates WHERE meeting_id=? ORDER BY created_at,id').all(meetingId));
   return meeting;
+}
+function mapTranscriptCandidate(row, adoptions = db.prepare('SELECT segment_index,transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id=?').all(row.id)) {
+  const segments = parseJSON(row.segments_json);
+  for (const adoption of adoptions) if (segments[adoption.segment_index]) segments[adoption.segment_index].adoptedSegmentId = adoption.transcript_segment_id;
+  return { id: row.id, meetingId: row.meeting_id, recordingId: row.recording_id, sourceSegmentId: row.source_segment_id || null, segments, createdAt: row.created_at };
+}
+function mapTranscriptCandidates(rows) {
+  if (!rows.length) return [];
+  const adoptionsByCandidate = new Map(rows.map((row) => [row.id, []]));
+  for (let index = 0; index < rows.length; index += 500) {
+    const batch = rows.slice(index, index + 500), placeholders = batch.map(() => '?').join(',');
+    const adoptions = db.prepare(`SELECT candidate_id,segment_index,transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id IN (${placeholders})`).all(...batch.map((row) => row.id));
+    for (const adoption of adoptions) adoptionsByCandidate.get(adoption.candidate_id)?.push(adoption);
+  }
+  return rows.map((row) => mapTranscriptCandidate(row, adoptionsByCandidate.get(row.id)));
 }
 function clearRecordingChunks(meetingId) {
   const rows = db.prepare('SELECT file_path FROM recording_chunks WHERE meeting_id=?').all(meetingId);
@@ -338,6 +478,7 @@ function staticFile(req, res, pathname) {
 
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (await companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
   if (method === 'GET' && p === '/api/live/token') {
@@ -524,13 +665,72 @@ async function handle(req, res) {
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
     return success(res, { segments });
   }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/transcription-candidates$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]);
+    meetingById(meetingId);
+    const body = await readJSON(req, CANDIDATE_JSON_LIMIT), recordingId = requireText(body.recordingId, 'Recording id', 120);
+    const recording = db.prepare('SELECT id,offset_ms,duration_ms FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
+    if (!recording) fail(404, 'Source recording not found for this meeting.', 'recording_not_found');
+    let sourceSegmentId = null;
+    if (body.sourceSegmentId !== undefined && body.sourceSegmentId !== null) {
+      sourceSegmentId = requireText(body.sourceSegmentId, 'Source segment id', 120);
+      const sourceSegment = db.prepare('SELECT recording_id FROM transcript_segments WHERE id=? AND meeting_id=?').get(sourceSegmentId, meetingId);
+      if (!sourceSegment || sourceSegment.recording_id !== recordingId) fail(400, 'Selected source segment does not belong to this recording.', 'invalid_candidate_source');
+    }
+    if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT) fail(400, `Candidate must contain between 1 and ${TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT} timed transcript segments.`, 'invalid_candidate');
+    const segments = body.segments.map((item) => {
+      const timestampMs = validTimestamp(item?.timestampMs);
+      const start = Number(recording.offset_ms) || 0, end = start + (Number(recording.duration_ms) || 0);
+      if (timestampMs < start || (recording.duration_ms > 0 && timestampMs > end)) fail(400, 'Candidate segment timestamp is outside its source recording.', 'invalid_candidate_timestamp');
+      return { timestampMs, speaker: optionalText(item?.speaker, 120) || '未標記', text: requireText(item?.text, 'Candidate transcript text', 20000) };
+    });
+    const candidateId = id(), createdAt = now();
+    db.prepare('INSERT INTO transcript_candidates (id,meeting_id,recording_id,source_segment_id,segments_json,created_at) VALUES (?,?,?,?,?,?)').run(candidateId, meetingId, recordingId, sourceSegmentId, JSON.stringify(segments), createdAt);
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
+    return success(res, { candidate: mapTranscriptCandidate(db.prepare('SELECT * FROM transcript_candidates WHERE id=?').get(candidateId)) }, 201);
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/transcription-candidates\/([^/]+)\/adopt$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), candidateId = decodeURIComponent(match[2]);
+    meetingById(meetingId);
+    const candidate = db.prepare('SELECT * FROM transcript_candidates WHERE id=? AND meeting_id=?').get(candidateId, meetingId);
+    if (!candidate) fail(404, 'Transcript candidate not found for this meeting.', 'candidate_not_found');
+    const body = await readJSON(req), segmentIndex = Number(body.segmentIndex), candidateSegments = parseJSON(candidate.segments_json);
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= candidateSegments.length) fail(400, 'Candidate segment index is invalid.', 'invalid_candidate_segment');
+    const source = candidateSegments[segmentIndex], segmentId = id(), stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingAdoption = db.prepare('SELECT transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id=? AND segment_index=?').get(candidateId, segmentIndex);
+      if (existingAdoption) {
+        db.exec('COMMIT');
+        return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(existingAdoption.transcript_segment_id)) });
+      }
+      db.prepare("INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,'manual-candidate',?,?)")
+        .run(segmentId, meetingId, source.timestampMs, source.speaker || '未標記', source.text, candidate.recording_id, stamp);
+      db.prepare('INSERT INTO transcript_candidate_adoptions (id,candidate_id,segment_index,transcript_segment_id,created_at) VALUES (?,?,?,?,?)')
+        .run(id(), candidateId, segmentIndex, segmentId, stamp);
+      db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, meetingId);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+    return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) }, 201);
+  }
   match = routeMatch(url, /^\/api\/segments\/([^/]+)$/);
   if (method === 'PATCH' && match) {
     const segmentId = decodeURIComponent(match[1]), old = db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId);
     if (!old) fail(404, 'Transcript segment not found.', 'not_found');
     const body = await readJSON(req), text = requireText(body.text, 'Transcript text', 20000), speaker = optionalText(body.speaker, 120) || '未標記';
-    db.prepare('UPDATE transcript_segments SET text=?,speaker=? WHERE id=?').run(text, speaker, segmentId);
-    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(now(), old.meeting_id);
+    const stamp = now();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (old.text !== text || old.speaker !== speaker) {
+        db.prepare('INSERT INTO transcript_segment_revisions (id,segment_id,timestamp_ms,speaker,text,transcription_source,recording_id,archived_at) VALUES (?,?,?,?,?,?,?,?)')
+          .run(id(), segmentId, old.timestamp_ms, old.speaker, old.text, old.transcription_source, old.recording_id, stamp);
+        db.prepare('UPDATE transcript_segments SET text=?,speaker=? WHERE id=?').run(text, speaker, segmentId);
+        db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(stamp, old.meeting_id);
+      }
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
     return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) });
   }
   match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/captures$/);
@@ -723,7 +923,9 @@ const server = http.createServer((req, res) => {
 drainFileCleanupQueue();
 reconcilePendingRecordings();
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : PORT;
+  console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
 });
 function shutdown() {
   liveWhisper.close();

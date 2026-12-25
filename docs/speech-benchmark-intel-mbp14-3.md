@@ -10,7 +10,7 @@ This report records an exploratory local run for issue #21 and the vocabulary pr
 - whisper.cpp source: `c331e9ca30b539cb5104150cabd654b6d6cd011c` (1.9.6-dev)
 - Model: `ggml-base-q5_1.bin`, 56.9 MiB, SHA-256 `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`
 - CPU path used the model with `-ng`, default 4 threads, language fixed to `zh`
-- Host was connected to AC. No energy or battery measurement was collected.
+- This CLI run recorded wall time only, not process CPU/GPU time or utilization.
 
 ## Dataset and scoring
 
@@ -26,7 +26,7 @@ CER uses the repository's `scripts/speech-benchmark.js` `characterErrorRate` fun
 
 The second condition used a glossary assembled from terms present in this same 12-clip sample: `在家刷卡；人口結構；急速老化；新店端；星球大小；開源服務；松楓橋；土地認養；華頓商學院；旗六公路；模擬`. Because the prompt was derived from the evaluation references, its lower CER is contaminated by sample leakage. It only demonstrates that whisper.cpp accepts the prompt and that prompts can materially change output. Do not interpret the difference as an expected product accuracy gain.
 
-CPU and Metal each ran one process per clip with no prompt. All 12 runs succeeded. CPU used 23.753 seconds total and Metal used 39.094 seconds total. Only clips 000 and 006 produced different text between the two backends; macro CER was 41.7% for both. On this short sample, Metal was about 65% slower by total wall time. This result does not measure energy.
+CPU and Metal each ran one process per clip with no prompt. All 12 runs succeeded. CPU used 23.753 seconds total and Metal used 39.094 seconds total. Only clips 000 and 006 produced different text between the two backends; macro CER was 41.7% for both. On this short sample, Metal was about 65% slower by total wall time. The run did not capture CPU/GPU time or utilization metrics.
 
 Per-clip baseline results:
 
@@ -62,5 +62,4 @@ The binary was built with `GGML_METAL=ON`, and macOS reports Metal support for b
 
 - Integrate or document the shared-buffer environment setting for packaged native whisper.cpp runs on affected Intel Macs.
 - Repeat on Apple Silicon before making any M-series performance claim.
-- Measure energy on battery or with a supported power meter; the current timing data is not an energy measurement.
 - Use authorized, representative meeting audio and a glossary established before scoring to estimate product accuracy.
