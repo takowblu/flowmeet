@@ -53,6 +53,6 @@ node scripts/run-live-whisper-benchmark.js \
   --repetitions 5
 ```
 
-The existing CMake tree used for this run had the pinned whisper.cpp source and Metal telemetry patch. CMake was unavailable on this host, so the current checked-in `native/live-whisper/main.cpp` was compiled with that tree's recorded `flags.make` and `link.txt` settings; a one-clip CPU/Metal check confirmed CPU fields and Metal GPU telemetry before the five-repetition run. The benchmark script's default runner label says hosted VM; the accompanying JSON corrects that provenance from the confirmed physical host and records the correction.
+The existing CMake tree used for this run had the pinned whisper.cpp source and Metal telemetry patch. CMake was unavailable on this host, so the current checked-in `native/live-whisper/main.cpp` was compiled with that tree's recorded `flags.make` and `link.txt` settings; a one-clip CPU/Metal check confirmed CPU fields and Metal GPU telemetry before the five-repetition run. The benchmark script now labels local execution as “environment class not inferred” and only labels GitHub Actions as hosted VM. This measurement predates that fix; the accompanying JSON provenance was corrected after the physical host was independently confirmed.
 
 The machine-readable run rows and summaries are in [the physical Intel JSON evidence](speech-benchmark-intel-physical-2026-12-25.json).

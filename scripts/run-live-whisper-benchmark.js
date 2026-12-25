@@ -365,6 +365,19 @@ function summarize(rows, repetitions, fixtureCount) {
   return output;
 }
 
+function runnerMetadata(env = process.env) {
+  const isGitHubActions = env.GITHUB_ACTIONS === 'true';
+  return {
+    name: env.RUNNER_NAME || null,
+    os: env.RUNNER_OS || null,
+    imageOS: env.ImageOS || null,
+    imageVersion: env.ImageVersion || null,
+    environment: isGitHubActions
+      ? 'GitHub-hosted runner VM; not a user-owned physical Mac.'
+      : 'Environment class not inferred; confirm independently.',
+  };
+}
+
 async function main(args = process.argv.slice(2)) {
   const options = parseArgs(args);
   const { fixtures, tempDir, manifest } = loadFixtures(options.manifest, options.audioDir, options.pcmDecoder);
@@ -391,13 +404,7 @@ async function main(args = process.argv.slice(2)) {
         osVersion: execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim(),
         cpuBrand: (() => { try { return execFileSync('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string'], { encoding: 'utf8' }).trim(); } catch { return null; } })(),
       },
-      runner: {
-        name: process.env.RUNNER_NAME || null,
-        os: process.env.RUNNER_OS || null,
-        imageOS: process.env.ImageOS || null,
-        imageVersion: process.env.ImageVersion || null,
-        environment: 'GitHub-hosted runner VM; not a user-owned physical Mac.',
-      },
+      runner: runnerMetadata(),
       engine: { name: 'Flowmeet live whisper helper', whisperCppRevision: options.whisperRevision },
       model: { file: path.basename(options.model), sha256: modelHash },
       dataset: { ...manifest, fixtureCount: fixtures.length },
@@ -433,4 +440,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, loadFixtures, runClip, summarize };
+module.exports = { parseArgs, loadFixtures, runClip, summarize, runnerMetadata };

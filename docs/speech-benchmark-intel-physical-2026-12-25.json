@@ -14,7 +14,7 @@
     "imageOS": null,
     "imageVersion": null,
     "environment": "Physical MacBookPro14,3; local execution outside the sandbox for Metal device access.",
-    "environmentSource": "The benchmark runner defaults to a hosted-VM label; local physical host was confirmed independently with hardware enumeration, uname, and sw_vers."
+    "environmentSource": "The runner revision used for the measured result labeled every execution as hosted. This physical-host provenance was corrected after independent hardware enumeration, uname, and sw_vers confirmation."
   },
   "engine": {
     "name": "Flowmeet live whisper helper",
