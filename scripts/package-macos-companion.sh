@@ -11,10 +11,12 @@ APP_PATH="${FLOWMEET_COMPANION_APP_PATH:-$BUILD_DIR/Flowmeet.app}"
 case "$(uname -m)" in
   x86_64)
     NODE_ARCH="x64"
+    MACHO_ARCH="x86_64"
     NODE_SHA256="584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
     ;;
   arm64)
     NODE_ARCH="arm64"
+    MACHO_ARCH="arm64"
     NODE_SHA256="a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
     ;;
   *)
@@ -52,7 +54,7 @@ mkdir -p "$WORK_DIR/Flowmeet.app/Contents/Resources/app/lib" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/app/public"
 cp "$ROOT_DIR/server.js" "$ROOT_DIR/db.js" "$WORK_DIR/Flowmeet.app/Contents/Resources/app/"
 cp -R "$ROOT_DIR/lib/." "$WORK_DIR/Flowmeet.app/Contents/Resources/app/lib/"
-rsync -a --exclude='AGENT_EXPORT_PROMPT.txt' "$ROOT_DIR/public/" \
+rsync -a "$ROOT_DIR/public/" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/app/public/"
 cp "$ROOT_DIR/macos/FlowmeetApp/Info.plist" "$WORK_DIR/Flowmeet.app/Contents/Info.plist"
 swiftc -O -framework AppKit -o "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet" \
@@ -60,6 +62,12 @@ swiftc -O -framework AppKit -o "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet" 
 
 NODE_BUNDLE="$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime/node"
 test "$("$NODE_BUNDLE" --version)" = "v$NODE_VERSION"
+for binary in "$NODE_BUNDLE" "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet"; do
+  lipo -archs "$binary" | tr ' ' '\n' | grep -Fxq "$MACHO_ARCH" || {
+    echo "Packaged binary does not include expected architecture $MACHO_ARCH: $binary" >&2
+    exit 1
+  }
+done
 NODE_BUNDLE_SHA256="$(shasum -a 256 "$NODE_BUNDLE" | awk '{print $1}')"
 cat > "$WORK_DIR/Flowmeet.app/Contents/Resources/runtime-manifest.json" <<MANIFEST
 {

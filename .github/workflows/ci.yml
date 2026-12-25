@@ -92,6 +92,8 @@ jobs:
           fi
       - name: Build development-only app bundle
         run: scripts/package-macos-companion.sh
+      - name: Smoke-test app-owned service lifecycle
+        run: scripts/smoke-test-macos-companion.sh build/macos-companion/Flowmeet.app
       - uses: actions/upload-artifact@v4
         with:
           name: flowmeet-companion-${{ matrix.runner }}-${{ github.sha }}
