@@ -120,7 +120,7 @@ start_companion() {
           for (const event of decoded.frames) {
             if (event.type === "error") return finish(new Error("Bundled helper reported " + event.code + "."));
             if (event.type === "ready" && !sentStop) { sentStop = true; console.log("Bundled helper loaded verified model in " + (Date.now() - startedAt) + " ms."); child.stdin.write(encodeFrame("stop")); }
-            if (event.type === "complete") sawComplete = true;
+            if (event.type === "complete") { sawComplete = true; child.stdin.end(); }
           }
         } catch (error) { finish(error); }
       });
