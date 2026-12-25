@@ -14,11 +14,12 @@ function eventFrame(type, value = {}) {
   return Buffer.concat([header, payload]);
 }
 
-function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = false, hangOnKill = false } = {}) {
+function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = false, hangOnKill = false, suppressSpawn = false } = {}) {
   const child = new EventEmitter();
   child.exitCode = null; child.killed = false;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdin = new EventEmitter(); child.stdin.destroyed = false; child.frames = [];
+  if (!suppressSpawn) queueMicrotask(() => child.emit('spawn'));
   child.stdin.write = (frame, callback) => {
     child.frames.push(Buffer.from(frame));
     const parsed = decodeFrames(frame).frames[0];
@@ -133,4 +134,21 @@ test('manager close terminates the persistent helper for server shutdown', async
   await manager.start({ sessionId:'shutdown' });
   manager.close();
   assert.equal(children[0].lastSignal, 'SIGTERM');
+});
+
+test('a helper spawn error followed by close does not poison the next start', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-live-spawn-error-'));
+  const helperPath = path.join(dir, 'helper'), modelPath = path.join(dir, 'model');
+  fs.writeFileSync(helperPath, 'x'); fs.chmodSync(helperPath, 0o755); fs.writeFileSync(modelPath, 'x');
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const children = [];
+  const manager = createLiveWhisperSessionManager({ helperPath, modelPath, probeHelper:()=>true, readyTimeoutMs:100, spawnProcess:()=>{
+    const child=fakeChild({suppressSpawn:children.length===0}); children.push(child);
+    if(children.length===1) queueMicrotask(()=>{child.emit('error', new Error('ENOENT')); child.emit('close', -2, null);});
+    return child;
+  } });
+  await assert.rejects(manager.start({ sessionId:'spawn-fails' }), { code:'helper_spawn_failed' });
+  await manager.start({ sessionId:'spawn-retry' });
+  assert.equal(children.length, 2);
+  manager.close();
 });
