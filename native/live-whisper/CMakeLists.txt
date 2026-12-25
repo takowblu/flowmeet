@@ -15,6 +15,11 @@ set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(WHISPER_CURL OFF CACHE BOOL "" FORCE)
 set(WHISPER_SDL2 OFF CACHE BOOL "" FORCE)
 set(WHISPER_COREML OFF CACHE BOOL "" FORCE)
+# GGML's host-native arm feature probe can select incompatible intrinsics on
+# some Apple Silicon runners (i8mm was detected as unavailable while its
+# quantized kernel was still compiled). Keep the portable runtime dispatch
+# path so the same source build works across Intel and Apple Silicon hosts.
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(whisper_cpp)
 
