@@ -38,18 +38,20 @@ if [[ ! -s "$READY_FILE" ]]; then
   exit 1
 fi
 
-READY_URL="$(cat "$READY_FILE")"
-case "$READY_URL" in
+ENTRY_URL="$(cat "$READY_FILE")"
+case "$ENTRY_URL" in
   http://127.0.0.1:*) ;;
-  *) echo "Companion returned a non-loopback URL: $READY_URL" >&2; exit 1 ;;
+  *) echo "Companion returned a non-loopback URL." >&2; exit 1 ;;
 esac
-curl --fail --silent --show-error "$READY_URL/api/bootstrap" >/dev/null
-curl --fail --silent --show-error "$READY_URL/AGENT_EXPORT_PROMPT.txt?v=3" >/dev/null
+BASE_URL="${ENTRY_URL%%/__local/bootstrap*}"
+curl --fail --silent --show-error --location --cookie-jar "$WORK_DIR/cookies" "$ENTRY_URL" >/dev/null
+curl --fail --silent --show-error --cookie "$WORK_DIR/cookies" "$BASE_URL/api/bootstrap" >/dev/null
+curl --fail --silent --show-error --cookie "$WORK_DIR/cookies" "$BASE_URL/AGENT_EXPORT_PROMPT.txt?v=3" >/dev/null
 
 kill -USR1 "$APP_PID"
 wait "$APP_PID"
 APP_PID=""
-if curl --fail --silent --max-time 1 "$READY_URL/api/bootstrap" >/dev/null 2>&1; then
+if curl --fail --silent --max-time 1 --cookie "$WORK_DIR/cookies" "$BASE_URL/api/bootstrap" >/dev/null 2>&1; then
   echo "Server is still running after the companion stopped." >&2
   exit 1
 fi

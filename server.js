@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, timingSafeEqual } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
@@ -12,6 +12,10 @@ const whisperNative = createWhisperNativeAdapter();
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4173);
+const COMPANION_LOCAL_TOKEN = process.env.FLOWMEET_LOCAL_TOKEN || '';
+if (COMPANION_LOCAL_TOKEN && !/^[a-f0-9]{64}$/.test(COMPANION_LOCAL_TOKEN)) {
+  throw new Error('FLOWMEET_LOCAL_TOKEN must be 32 random bytes encoded as lowercase hex.');
+}
 const JSON_LIMIT = 1024 * 1024;
 const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
 const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
@@ -27,6 +31,56 @@ const trim = (value, max = 500) => typeof value === 'string' ? value.trim().slic
 const optionalText = (value, max = 160) => trim(value, max) || null;
 const parseJSON = (value, fallback = []) => { try { return JSON.parse(value); } catch { return fallback; } };
 const boolString = (value) => value;
+
+function secretMatches(candidate) {
+  if (typeof candidate !== 'string') return false;
+  const actual = Buffer.from(candidate);
+  const expected = Buffer.from(COMPANION_LOCAL_TOKEN);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+function companionRequestBlocked(req, res, url) {
+  if (!COMPANION_LOCAL_TOKEN) return false;
+  const address = server.address();
+  const expectedHost = address && typeof address === 'object' ? `127.0.0.1:${address.port}` : '';
+  const expectedOrigin = `http://${expectedHost}`;
+  if (!expectedHost || req.headers.host !== expectedHost) {
+    send(res, 403, { error: { code: 'invalid_local_host', message: 'The local service only accepts its bound loopback host.' } });
+    return true;
+  }
+  const origin = req.headers.origin;
+  if ((origin && origin !== expectedOrigin)
+      || (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method || '') && origin !== expectedOrigin)) {
+    send(res, 403, { error: { code: 'invalid_local_origin', message: 'The request origin is not the Flowmeet local app.' } });
+    return true;
+  }
+
+  if ((req.method || 'GET') === 'GET' && url.pathname === '/__local/bootstrap') {
+    if (!secretMatches(url.searchParams.get('token'))) {
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    res.writeHead(303, {
+      location: '/',
+      'set-cookie': `flowmeet-companion=${COMPANION_LOCAL_TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end();
+    return true;
+  }
+
+  const authorization = req.headers.authorization || '';
+  const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+  const cookie = (req.headers.cookie || '').split(';').map(value => value.trim())
+    .find(value => value.startsWith('flowmeet-companion='))?.slice('flowmeet-companion='.length) || '';
+  if (!secretMatches(bearer) && !secretMatches(cookie)) {
+    send(res, 401, { error: { code: 'local_auth_required', message: 'A Flowmeet companion session is required.' } });
+    return true;
+  }
+  return false;
+}
 
 function send(res, status, payload, headers = {}) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -355,6 +409,7 @@ function staticFile(req, res, pathname) {
 
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());

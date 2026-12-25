@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Darwin
+import Security
 
 final class LocalServiceSupervisor {
     private var process: Process?
@@ -8,10 +9,11 @@ final class LocalServiceSupervisor {
     private var outputBuffer = ""
     private var didReportReady = false
     private var stopCompletion: (() -> Void)?
+    private var localToken = ""
 
     var onUnexpectedExit: ((Int32) -> Void)?
 
-    func start(onReady: @escaping (URL) -> Void, onFailure: @escaping (String) -> Void) {
+    func start(onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
         guard let resources = Bundle.main.resourceURL else {
             onFailure("The app bundle is missing its Resources directory.")
             return
@@ -29,7 +31,10 @@ final class LocalServiceSupervisor {
         }
 
         do {
-            try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dataDirectory.path)
+            localToken = try loadOrCreateToken(in: dataDirectory)
             let child = Process()
             let pipe = Pipe()
             child.executableURL = node
@@ -40,6 +45,7 @@ final class LocalServiceSupervisor {
                 "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                 "PORT": "0",
                 "MEETROOM_DATA_DIR": dataDirectory.path,
+                "FLOWMEET_LOCAL_TOKEN": localToken,
             ]
             child.standardOutput = pipe
             child.standardError = pipe
@@ -86,7 +92,7 @@ final class LocalServiceSupervisor {
         }
     }
 
-    private func consumeOutput(_ text: String, onReady: @escaping (URL) -> Void, onFailure: @escaping (String) -> Void) {
+    private func consumeOutput(_ text: String, onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
         outputBuffer += text
         while let newline = outputBuffer.firstIndex(of: "\n") {
             let line = String(outputBuffer[..<newline]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,11 +110,20 @@ final class LocalServiceSupervisor {
         }
     }
 
-    private func verifyReady(_ url: URL, attempts: Int, onReady: @escaping (URL) -> Void, onFailure: @escaping (String) -> Void) {
-        URLSession.shared.dataTask(with: url.appendingPathComponent("api/bootstrap")) { _, response, error in
+    private func verifyReady(_ url: URL, attempts: Int, onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
+        var request = URLRequest(url: url.appendingPathComponent("api/bootstrap"))
+        request.setValue("Bearer \(localToken)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: request) { _, response, error in
             DispatchQueue.main.async {
                 if (response as? HTTPURLResponse)?.statusCode == 200 {
-                    onReady(url)
+                    var bootstrap = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    bootstrap?.path = "/__local/bootstrap"
+                    bootstrap?.queryItems = [URLQueryItem(name: "token", value: self.localToken)]
+                    guard let bootstrapURL = bootstrap?.url else {
+                        onFailure("The local service bootstrap URL could not be created.")
+                        return
+                    }
+                    onReady(url, bootstrapURL)
                 } else if attempts < 20 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         self.verifyReady(url, attempts: attempts + 1, onReady: onReady, onFailure: onFailure)
@@ -118,6 +133,25 @@ final class LocalServiceSupervisor {
                 }
             }
         }.resume()
+    }
+
+    private func loadOrCreateToken(in dataDirectory: URL) throws -> String {
+        let tokenFile = dataDirectory.appendingPathComponent("companion-token")
+        if let existing = try? String(contentsOf: tokenFile, encoding: .utf8),
+           existing.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
+            return existing
+        }
+
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw NSError(domain: "FlowmeetCompanion", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Secure token generation failed."])
+        }
+        let token = bytes.map { String(format: "%02x", $0) }.joined()
+        try Data(token.utf8).write(to: tokenFile, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
+        return token
     }
 }
 
@@ -135,12 +169,12 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
             self?.baseURL = nil
             self?.statusMenuItem?.title = "Local service stopped (\(status))"
         }
-        supervisor.start(onReady: { [weak self] url in
+        supervisor.start(onReady: { [weak self] url, bootstrapURL in
             guard let self else { return }
             self.baseURL = url
             self.statusMenuItem?.title = "Local service ready"
             if ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_NO_OPEN"] != "1" {
-                NSWorkspace.shared.open(url)
+                NSWorkspace.shared.open(bootstrapURL)
             }
         }, onFailure: { [weak self] message in
             self?.showError(message)
@@ -212,13 +246,13 @@ func runSmokeTest() -> Never {
         FileHandle.standardError.write(Data("Flowmeet service exited with status \(status)\n".utf8))
         exit(1)
     }
-    supervisor.start(onReady: { url in
+    supervisor.start(onReady: { _, bootstrapURL in
         guard let path = ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_READY_FILE"] else {
             FileHandle.standardError.write(Data("FLOWMEET_COMPANION_READY_FILE is required\n".utf8))
             exit(1)
         }
         do {
-            try Data(url.absoluteString.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+            try Data(bootstrapURL.absoluteString.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
         } catch {
             FileHandle.standardError.write(Data("Could not write readiness file: \(error.localizedDescription)\n".utf8))
             exit(1)
