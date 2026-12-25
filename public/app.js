@@ -386,7 +386,8 @@
   }
   async function api(path, options = {}) {
     if(pagesMode) return localApi(path,options);
-    const response = await fetch(path, { ...options, headers: { ...(options.body instanceof Blob ? {} : { 'content-type':'application/json' }), ...(options.headers || {}) } });
+    const sessionToken = sessionStorage.getItem('flowmeet.localSessionToken') || '';
+    const response = await fetch(path, { ...options, headers: { ...(options.body instanceof Blob ? {} : { 'content-type':'application/json' }), ...(sessionToken ? { authorization:`Bearer ${sessionToken}` } : {}), ...(options.headers || {}) } });
     const contentType = response.headers.get('content-type') || '';
     const body = contentType.includes('application/json') ? await response.json() : await response.blob();
     if (!response.ok) throw new Error(body?.error?.message || '目前無法完成操作，請稍後再試。');
@@ -481,7 +482,7 @@
     const processRecording=async(index)=>{
       try{
         const item=recordings[index];state.transcriptionMessage=`正在解碼第 ${index+1}/${recordings.length} 段錄音…`;const node=$('#transcription-progress');if(node)node.textContent=state.transcriptionMessage;
-        const blob=await fetch(item.url).then((response)=>{if(!response.ok)throw new Error('無法讀取錄音檔。');return response.blob();});
+        const sessionToken=sessionStorage.getItem('flowmeet.localSessionToken')||'';const blob=await fetch(item.url,{headers:sessionToken?{authorization:`Bearer ${sessionToken}`}:{}}).then((response)=>{if(!response.ok)throw new Error('無法讀取錄音檔。');return response.blob();});
         if(!blob.size)throw new Error(`第 ${index+1} 段錄音是空檔（0 bytes），沒有可辨識的音訊資料。`);
         const decoded=await decodeRecording(blob);
         if(selectedSegment){
