@@ -6,7 +6,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { parseArgs, loadFixtures, runClip, summarize } = require('../scripts/run-live-whisper-benchmark.js');
+const { parseArgs, loadFixtures, loadPrompt, runClip, summarize } = require('../scripts/run-live-whisper-benchmark.js');
+
+function validArgs(extra = []) {
+  return [
+    '--manifest', 'manifest.json', '--audio-dir', 'audio', '--helper', 'helper',
+    '--model', 'model.bin', '--pcm-decoder', 'decoder', '--whisper-revision', 'abc123', '--output', 'out.json',
+    ...extra,
+  ];
+}
 
 test('live benchmark options require explicit executable and output paths', () => {
   assert.throws(() => parseArgs([]), /--manifest is required/);
@@ -15,10 +23,47 @@ test('live benchmark options require explicit executable and output paths', () =
     '--model', 'model.bin', '--pcm-decoder', 'decoder', '--whisper-revision', 'abc123', '--output', 'out.json',
     '--repetitions', '0',
   ]), /from 1 to 20/);
-  assert.equal(parseArgs([
-    '--manifest', 'manifest.json', '--audio-dir', 'audio', '--helper', 'helper',
-    '--model', 'model.bin', '--pcm-decoder', 'decoder', '--whisper-revision', 'abc123', '--output', 'out.json',
-  ]).repetitions, 5);
+  const options = parseArgs(validArgs());
+  assert.equal(options.repetitions, 5);
+  assert.equal(options.language, 'zh');
+  assert.equal(options.promptFile, null);
+});
+
+test('live benchmark accepts an explicit language and prompt file without exposing prompt text in parsed options', () => {
+  const options = parseArgs(validArgs(['--language', 'en', '--prompt-file', 'frozen-glossary.txt']));
+  assert.equal(options.language, 'en');
+  assert.equal(options.promptFile, 'frozen-glossary.txt');
+  assert.equal(Object.hasOwn(options, 'prompt'), false);
+  assert.throws(() => parseArgs(validArgs(['--language', 'zh-TW'])), /Whisper language code/);
+  assert.throws(() => parseArgs(validArgs(['--prompt-file'])), /usage:/);
+  assert.throws(() => parseArgs(validArgs(['--prompt-file', 'one.txt', '--prompt-file', 'two.txt'])), /duplicate option/);
+});
+
+test('prompt loader records a SHA-256 fingerprint and validates frozen UTF-8 prompt files', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-prompt-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const terms = 'Flowmeet, 專案名稱';
+  const promptFile = path.join(dir, 'glossary.txt');
+  fs.writeFileSync(promptFile, terms, 'utf8');
+  const loaded = loadPrompt(promptFile);
+  assert.equal(loaded.text, terms);
+  assert.deepEqual(loaded.metadata, {
+    source: 'file',
+    sha256: crypto.createHash('sha256').update(Buffer.from(terms, 'utf8')).digest('hex'),
+    utf8Bytes: Buffer.byteLength(terms, 'utf8'),
+  });
+  assert.equal(Object.hasOwn(loaded.metadata, 'text'), false);
+  assert.equal(Object.hasOwn(loaded.metadata, 'file'), false);
+  assert.deepEqual(loadPrompt(null).metadata, { source: 'none', sha256: null, utf8Bytes: 0 });
+
+  fs.writeFileSync(promptFile, '  \n');
+  assert.throws(() => loadPrompt(promptFile), /must not be empty/);
+  fs.writeFileSync(promptFile, Buffer.from([0xff, 0xfe]));
+  assert.throws(() => loadPrompt(promptFile), /valid UTF-8/);
+  fs.writeFileSync(promptFile, 'term\0unsafe');
+  assert.throws(() => loadPrompt(promptFile), /NUL/);
+  fs.writeFileSync(promptFile, '字'.repeat(334));
+  assert.throws(() => loadPrompt(promptFile), /at most 1000 UTF-8 bytes/);
 });
 
 test('live benchmark fixture loader checks bytes and digest before PCM conversion', t => {
@@ -88,6 +133,7 @@ test('live benchmark sends protocol frames to a fresh helper and records timings
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const helper = path.join(dir, 'fake-helper.js');
   fs.writeFileSync(helper, `#!/usr/bin/env node
+const crypto = require('node:crypto');
 let pending = Buffer.alloc(0);
 function event(type, payload = {}) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -103,8 +149,18 @@ process.stdin.on('data', chunk => {
     const type = pending[0];
     const size = pending.readUInt32LE(1);
     if (pending.length < 5 + size) return;
+    const payload = pending.subarray(5, 5 + size);
     pending = pending.subarray(5 + size);
-    if (type === 1) event(128, { backendRequested: process.argv[3] });
+    if (type === 1) {
+      const languageLength = payload[0];
+      const language = payload.toString('utf8', 1, 1 + languageLength);
+      const promptLength = payload.readUInt16LE(1 + languageLength);
+      const prompt = payload.toString('utf8', 3 + languageLength, 3 + languageLength + promptLength);
+      event(128, {
+        backendRequested: process.argv[3], language,
+        promptSha256: crypto.createHash('sha256').update(prompt, 'utf8').digest('hex'),
+      });
+    }
     if (type === 3) {
       event(130, { timestampMs: 0, endMs: 1000, text: '測試' });
       event(131, {
@@ -125,11 +181,15 @@ process.stdin.on('data', chunk => {
   fs.chmodSync(helper, 0o755);
   const pcmPath = path.join(dir, 'fixture.f32');
   fs.writeFileSync(pcmPath, Buffer.alloc(16000 * 4));
+  const readyFrame = {};
   const result = await runClip({
     helper,
     model: path.join(dir, 'unused-model.bin'),
     whisperRevision: 'test-revision',
     backend: 'metal',
+    language: 'en',
+    prompt: 'Flowmeet, 專案名稱',
+    onReady: ready => Object.assign(readyFrame, ready),
     fixture: { file: 'fixture.mp3', reference: '測試', pcmPath, sampleCount: 16000, durationMs: 1000 },
   });
   assert.equal(result.success, true);
@@ -143,6 +203,9 @@ process.stdin.on('data', chunk => {
   assert.equal(result.cpuCapacitySharePercent, 6.25);
   assert.equal(result.metalGpuCommandBufferTimeMs, 5);
   assert.equal(result.gpuTelemetryAvailable, true);
+  assert.equal(readyFrame.language, 'en');
+  assert.equal(readyFrame.promptSha256, crypto.createHash('sha256').update('Flowmeet, 專案名稱', 'utf8').digest('hex'));
+  assert.equal(Object.hasOwn(result, 'prompt'), false);
 });
 
 test('unlaunchable helper is recorded as a failed row instead of crashing the runner', async () => {

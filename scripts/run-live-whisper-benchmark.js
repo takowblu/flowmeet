@@ -16,9 +16,9 @@ function parseArgs(args) {
   const values = {};
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i];
-    if (!['--manifest', '--audio-dir', '--helper', '--model', '--pcm-decoder', '--whisper-revision', '--output', '--repetitions'].includes(key)
+    if (!['--manifest', '--audio-dir', '--helper', '--model', '--pcm-decoder', '--whisper-revision', '--output', '--repetitions', '--language', '--prompt-file'].includes(key)
         || !args[i + 1] || args[i + 1].startsWith('--')) {
-      throw new Error('usage: run-live-whisper-benchmark --manifest FILE --audio-dir DIR --helper FILE --model FILE --pcm-decoder FILE --whisper-revision SHA --output FILE [--repetitions N]');
+      throw new Error('usage: run-live-whisper-benchmark --manifest FILE --audio-dir DIR --helper FILE --model FILE --pcm-decoder FILE --whisper-revision SHA --output FILE [--repetitions N] [--language CODE] [--prompt-file FILE]');
     }
     if (values[key]) throw new Error(`duplicate option ${key}`);
     values[key] = args[i + 1];
@@ -30,14 +30,38 @@ function parseArgs(args) {
   if (!Number.isInteger(repetitions) || repetitions < 1 || repetitions > 20) {
     throw new RangeError('--repetitions must be an integer from 1 to 20');
   }
+  const language = values['--language'] || 'zh';
+  if (!/^(auto|[a-z]{2,3})$/.test(language) || Buffer.byteLength(language, 'utf8') > 8) {
+    throw new TypeError('--language must be auto or a 2-3 letter lowercase Whisper language code');
+  }
   return {
     manifest: values['--manifest'], audioDir: values['--audio-dir'], helper: values['--helper'],
     model: values['--model'], pcmDecoder: values['--pcm-decoder'], whisperRevision: values['--whisper-revision'], output: values['--output'], repetitions,
+    language,
+    promptFile: values['--prompt-file'] || null,
   };
 }
 
 function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function loadPrompt(promptFile) {
+  if (!promptFile) return { text: '', metadata: { source: 'none', sha256: null, utf8Bytes: 0 } };
+  const bytes = fs.readFileSync(promptFile);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new TypeError('prompt file must contain valid UTF-8');
+  }
+  if (!text.trim()) throw new TypeError('prompt file must not be empty or whitespace-only');
+  if (text.includes('\0')) throw new TypeError('prompt file must not contain NUL characters');
+  if (bytes.length > 1000) throw new RangeError('prompt file must be at most 1000 UTF-8 bytes');
+  return {
+    text,
+    metadata: { source: 'file', sha256: sha256(bytes), utf8Bytes: bytes.length },
+  };
 }
 
 function loadFixtures(manifestPath, audioDir, pcmDecoder) {
@@ -185,7 +209,7 @@ function queueBuffer(stream, buffer) {
   stream.write(buffer);
 }
 
-async function runClip({ helper, model, backend, fixture }) {
+async function runClip({ helper, model, backend, fixture, language = 'zh', prompt = '', onReady = null }) {
   const startedAt = performance.now();
   const child = spawn(helper, [model, backend], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -195,10 +219,11 @@ async function runClip({ helper, model, backend, fixture }) {
   });
   const reader = createFrameReader(child);
   try {
-    queueBuffer(child.stdin, encodeFrame('start', { language: 'zh', prompt: '' }));
+    queueBuffer(child.stdin, encodeFrame('start', { language, prompt }));
     const ready = await reader.waitFor(frame => frame.type === 'ready' || frame.type === 'error');
     const readyAt = performance.now();
     if (ready.type === 'error') throw new Error(`native helper failed before decoding: ${ready.code || ready.message}`);
+    if (typeof onReady === 'function') onReady(ready);
 
     const gpuTimeAtInferenceStartNs = reader.metalGpuCommandBufferTimeNs;
     const gpuSamplesAtInferenceStart = reader.metalGpuCommandBufferSamples;
@@ -380,6 +405,7 @@ function runnerMetadata(env = process.env) {
 
 async function main(args = process.argv.slice(2)) {
   const options = parseArgs(args);
+  const prompt = loadPrompt(options.promptFile);
   const { fixtures, tempDir, manifest } = loadFixtures(options.manifest, options.audioDir, options.pcmDecoder);
   const rows = [];
   try {
@@ -387,7 +413,7 @@ async function main(args = process.argv.slice(2)) {
       const backends = rep % 2 ? ['cpu', 'metal'] : ['metal', 'cpu'];
       for (const backend of backends) {
         for (const fixture of fixtures) {
-          const result = await runClip({ ...options, backend, fixture });
+          const result = await runClip({ ...options, prompt: prompt.text, backend, fixture });
           rows.push({ rep, backend, file: fixture.file, reference: fixture.reference, ...result });
           process.stdout.write(`${backend} rep ${rep} ${fixture.file}: ${result.success ? `${result.coldEndToEndMs.toFixed(0)}ms` : `FAILED ${result.error}`}\n`);
         }
@@ -395,7 +421,7 @@ async function main(args = process.argv.slice(2)) {
     }
     const modelHash = sha256(fs.readFileSync(options.model));
     const result = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       recordedAt: new Date().toISOString(),
       device: {
         platform: process.platform,
@@ -410,6 +436,8 @@ async function main(args = process.argv.slice(2)) {
       dataset: { ...manifest, fixtureCount: fixtures.length },
       method: {
         repetitions: options.repetitions,
+        language: options.language,
+        prompt: prompt.metadata,
         backendOrder: 'Alternates CPU→Metal and Metal→CPU by corpus repetition.',
         timing: 'Cold end-to-end includes helper process startup, model load, PCM transfer, inference, and final event. MP3 decode to PCM is done before timing.',
         crossArchitectureComparison: `The paired macos-15-intel and macos-15 VM artifacts use the same live helper protocol, engine revision (${options.whisperRevision}), model, fixtures, and repetitions. They are hosted VM results, not physical Mac comparisons. Do not compare directly with the earlier physical Intel CLI pilot, which used whisper.cpp c331e9ca30b539cb5104150cabd654b6d6cd011c.`,
@@ -440,4 +468,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { parseArgs, loadFixtures, runClip, summarize, runnerMetadata };
+module.exports = { parseArgs, loadFixtures, loadPrompt, runClip, summarize, runnerMetadata };
