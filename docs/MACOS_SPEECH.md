@@ -32,7 +32,7 @@ The local API only accepts IDs for recordings owned by the requested meeting. It
 npm run build:live-whisper
 ```
 
-The build does not download or include model weights. It produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected, that inference is faster, or that power use is lower.
+The build does not download or include model weights. It produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected or establish runtime performance. Compare measured process CPU time and utilization, plus GPU command-buffer time and an available helper utilization proxy; do not infer power use from these metrics.
 
 The helper process loads one model and then accepts bounded binary frames. Each frame starts with a one-byte type and a four-byte little-endian payload length. `start` (type 1) contains a one-byte UTF-8 locale length, locale bytes, a two-byte little-endian prompt length, and prompt bytes. `audio` (type 2) contains an eight-byte little-endian elapsed-millisecond value and up to 16,000 little-endian Float32 samples. `stop` (type 3) and `cancel` (type 4) have empty payloads. Its output uses event types 128–133 and UTF-8 JSON payloads for ready, partial, final, completion, cancellation, and errors. Input frames over the hard size cap fail closed.
 
@@ -46,8 +46,8 @@ FLOWMEET_WHISPER_MODEL=/absolute/path/to/ggml-model.bin \
 node server.js
 ```
 
-The provider rebases meeting offsets to a zero-based helper session timeline, then adds the base offset back to final segment timestamps. App wiring, mocked protocol/session tests, loopback auth tests, cancellation, timeout, backpressure, and recording-path regressions pass. A real-model recognition session has not been run on hardware; accuracy, Metal selection, power, and Apple Silicon results remain pending.
+The provider rebases meeting offsets to a zero-based helper session timeline, then adds the base offset back to final segment timestamps. App wiring, mocked protocol/session tests, loopback auth tests, cancellation, timeout, backpressure, and recording-path regressions pass. A real-model recognition session has not been run on hardware; accuracy, Metal selection, CPU/GPU runtime measurements, and physical Apple Silicon results remain pending.
 
 ## Validation
 
-Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, Apple Silicon, energy readings and failure cases.
+Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time/utilization, GPU command-buffer time, and available helper GPU utilization proxy. No battery discharge, power, or watt-hour measurement is required, and CPU/GPU metrics are not converted to energy. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, physical Apple Silicon, and failure cases.
