@@ -5,6 +5,7 @@
   "description": "Flowmeet meeting notes and project workbench",
   "scripts": {
     "start": "node server.js",
+    "build:live-whisper": "cmake -S native/live-whisper -B build/live-whisper -DCMAKE_BUILD_TYPE=Release && cmake --build build/live-whisper --config Release",
     "test": "node --test"
   },
   "engines": {

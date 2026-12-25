@@ -19,3 +19,14 @@ jobs:
         with:
           node-version: 24
       - run: npm test
+  native-helper-build:
+    name: Native helper build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S native/live-whisper -B build/live-whisper -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/live-whisper --config Release --target flowmeet-whisper-live
