@@ -23,7 +23,8 @@ test('the meeting vocabulary panel is review metadata and does not claim Whisper
   const fs = require('node:fs');
   const app = fs.readFileSync(require.resolve('../public/app.js'), 'utf8');
   assert.match(app, /專案辨識詞彙/);
-  assert.match(app, /現行瀏覽器 Whisper 不支援詞彙提示/);
+  assert.match(app, /瀏覽器 Whisper 不支援提示/);
+  assert.match(app, /選用原生 Whisper 時會以本機提示詞協助術語辨識/);
   assert.match(app, /transcriptionTerms.join/);
   assert.doesNotMatch(app, /transcriptionTerms.*postMessage/);
   const worker = fs.readFileSync(require.resolve('../public/transcription-worker.js'), 'utf8');
