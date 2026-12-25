@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 NODE_VERSION="24.24.0"
 BUILD_DIR="${FLOWMEET_COMPANION_BUILD_DIR:-$ROOT_DIR/build/macos-companion}"
 APP_PATH="${FLOWMEET_COMPANION_APP_PATH:-$BUILD_DIR/Flowmeet.app}"
+SIGNING_IDENTITY="${FLOWMEET_CODESIGN_IDENTITY:-}"
+NOTARY_PROFILE="${FLOWMEET_NOTARY_PROFILE:-}"
 # SHA-256 values come from the signed Node.js v24.24.0 release checksums.
 # https://nodejs.org/en/download/archive/v24.24.0
 
@@ -27,6 +29,23 @@ esac
 
 if [[ -e "$APP_PATH" ]]; then
   echo "Refusing to replace existing app bundle: $APP_PATH" >&2
+  exit 1
+fi
+if [[ -n "$SIGNING_IDENTITY" && -z "$NOTARY_PROFILE" ]] || [[ -z "$SIGNING_IDENTITY" && -n "$NOTARY_PROFILE" ]]; then
+  echo "Set both FLOWMEET_CODESIGN_IDENTITY and FLOWMEET_NOTARY_PROFILE for a distributable build." >&2
+  exit 1
+fi
+ZIP_PATH=""
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+  ZIP_PATH="${FLOWMEET_COMPANION_ZIP_PATH:-$BUILD_DIR/Flowmeet-$NODE_ARCH.zip}"
+  if [[ -e "$ZIP_PATH" ]]; then
+    echo "Refusing to replace existing distribution archive: $ZIP_PATH" >&2
+    exit 1
+  fi
+fi
+if [[ -n "$SIGNING_IDENTITY" ]] && ! security find-identity -v -p codesigning \
+  | grep -F "$SIGNING_IDENTITY" | grep -Fq 'Developer ID Application:'; then
+  echo "FLOWMEET_CODESIGN_IDENTITY must identify an available Developer ID Application certificate." >&2
   exit 1
 fi
 if ! command -v swiftc >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
@@ -80,8 +99,26 @@ cat > "$WORK_DIR/Flowmeet.app/Contents/Resources/runtime-manifest.json" <<MANIFE
 }
 MANIFEST
 
-codesign --force --deep --sign - "$WORK_DIR/Flowmeet.app"
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+  codesign --force --deep --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$WORK_DIR/Flowmeet.app"
+else
+  codesign --force --deep --sign - "$WORK_DIR/Flowmeet.app"
+fi
 codesign --verify --deep --strict "$WORK_DIR/Flowmeet.app"
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+  TEMP_ZIP="$WORK_DIR/Flowmeet-notarization.zip"
+  ditto -c -k --keepParent "$WORK_DIR/Flowmeet.app" "$TEMP_ZIP"
+  xcrun notarytool submit "$TEMP_ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$WORK_DIR/Flowmeet.app"
+  xcrun stapler validate "$WORK_DIR/Flowmeet.app"
+  spctl --assess --type execute --verbose=2 "$WORK_DIR/Flowmeet.app"
+fi
 mv "$WORK_DIR/Flowmeet.app" "$APP_PATH"
-echo "Created development-only app bundle: $APP_PATH"
-echo "Ad-hoc signed. This is not a Developer ID signature and is not notarized."
+if [[ -n "$SIGNING_IDENTITY" ]]; then
+  mkdir -p "$(dirname "$ZIP_PATH")"
+  ditto -c -k --keepParent "$APP_PATH" "$ZIP_PATH"
+  echo "Created signed and notarized distribution: $ZIP_PATH"
+else
+  echo "Created development-only app bundle: $APP_PATH"
+  echo "Ad-hoc signed. This is not a Developer ID signature and is not notarized."
+fi
