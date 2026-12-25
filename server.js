@@ -324,7 +324,7 @@ async function handle(req, res) {
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
   if (method === 'GET' && p === '/api/speech/capabilities') {
     const speech = macSpeechCapabilities();
-    speech.engines.whisperNative = { ...whisperNative.capabilities(), locales: ['auto'] };
+    speech.engines.whisperNative = { ...whisperNative.capabilities(), locales: ['auto'], liveStreaming: { available: false, reason: 'native_live_helper_unavailable' } };
     return success(res, { speech });
   }
 

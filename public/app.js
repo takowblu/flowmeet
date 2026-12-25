@@ -7,7 +7,7 @@
   const loadTranscriptHeight = () => { try { const value=Number(localStorage.getItem('meetroom:transcript-height')); return Number.isFinite(value)&&value>=100&&value<=650?value:0; } catch { return 0; } };
   const loadAudioInputDevice = () => { try { return localStorage.getItem('meetroom:audio-input-device')||''; } catch { return ''; } };
   const loadAudioInputLabel = () => { try { return localStorage.getItem('meetroom:audio-input-label')||''; } catch { return ''; } };
-  const state = { data: null, meeting: null, route: null, stream: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), sourceUpload: Promise.resolve(), sourceUploadWarned: false, chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveSegmentCache: new Map(), asrStorageWarningShown: false, liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, nativeWhisperAvailable: false, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project:'all',assignee:'all',status:'all',sortKey:'dueDate',sortDirection:'asc' } };
+  const state = { data: null, meeting: null, route: null, stream: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), sourceUpload: Promise.resolve(), sourceUploadWarned: false, chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAsrProvider: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveSegmentCache: new Map(), asrStorageWarningShown: false, liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, nativeWhisperAvailable: false, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project:'all',assignee:'all',status:'all',sortKey:'dueDate',sortDirection:'asc' } };
 
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
   function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
@@ -231,7 +231,7 @@
     });
   }
   function stopLiveTranscriptionWorker() {
-    state.liveTranscriptionWorker?.terminate();state.liveTranscriptionWorker=null;state.liveSessions.clear();state.liveSessionId=null;
+    state.liveAsrProvider?.close();state.liveAsrProvider=null;state.liveTranscriptionWorker?.terminate();state.liveTranscriptionWorker=null;state.liveSessions.clear();state.liveSessionId=null;
   }
   async function localDeleteProject(projectId) {
     const project=await localRead('projects',projectId);if(!project)throw new Error('找不到這個專案。');
@@ -881,8 +881,8 @@
         try{
           for(const segment of message.segments||[])await saveLiveTranscriptSegment(session,message.recordingId,segment);
           session.hadError=false;
-          state.liveTranscriptionWorker?.postMessage({type:'stream-window-ack',sessionId:session.sessionId,windowId:message.windowId,success:true});
-        }catch(error){console.warn('Live transcript window save failed',error);session.hadError=true;state.liveStatus=liveSttFailureMessage('save');state.liveTranscriptionWorker?.postMessage({type:'stream-window-ack',sessionId:session.sessionId,windowId:message.windowId,success:false});updateLiveTranscriptStatus();}
+          state.liveAsrProvider?.acknowledgeWindow({sessionId:session.sessionId,windowId:message.windowId,success:true});
+        }catch(error){console.warn('Live transcript window save failed',error);session.hadError=true;state.liveStatus=liveSttFailureMessage('save');state.liveAsrProvider?.acknowledgeWindow({sessionId:session.sessionId,windowId:message.windowId,success:false});updateLiveTranscriptStatus();}
         finally{session.pendingWrites--;}
       })();
       return;
@@ -891,27 +891,28 @@
       session.coverageGap=Boolean(message.coverageGap);session.completeReceived=true;finalizeLiveSession(session);
     }
   }
-  function ensureLiveTranscriptionWorker() {
-    if(state.liveTranscriptionWorker)return state.liveTranscriptionWorker;
+  function ensureLiveAsrProvider() {
+    if(state.liveAsrProvider)return state.liveAsrProvider;
     const worker=new Worker('./transcription-worker.js?v=20261221-asr-resume1',{type:'module'});
+    const provider=window.FlowmeetLiveAsr.createWorkerProvider(worker);
     worker.onmessage=({data})=>handleLiveTranscriptionMessage(data||{});
     worker.onerror=(event)=>{
       const activeSession=state.liveSessionId?state.liveSessions.get(state.liveSessionId):null;
       for(const session of [...state.liveSessions.values()])if(session!==activeSession){session.hadError=true;session.completeReceived=true;finalizeLiveSession(session);}
-      console.warn('Live transcription worker failed',event.message);state.liveTranscriptionWorker=null;worker.terminate();state.liveStatus=liveSttFailureMessage('transcription');updateLiveTranscriptStatus();
+      console.warn('Live transcription worker failed',event.message);provider.close();state.liveAsrProvider=null;state.liveTranscriptionWorker=null;worker.terminate();state.liveStatus=liveSttFailureMessage('transcription');updateLiveTranscriptStatus();
       setTimeout(()=>{
-        const replacement=ensureLiveTranscriptionWorker();
+        const replacement=ensureLiveAsrProvider();
         if(activeSession&&state.liveSessions.has(activeSession.sessionId)){
           activeSession.hadError=false;activeSession.coverageGap=true;
-          replacement.postMessage({type:'stream-start',sessionId:activeSession.sessionId,meetingId:activeSession.meetingId,recordingId:activeSession.recordingId,baseOffsetMs:Number(state.sessionOffset)||0,resumeAtMs:currentOffset(),coverageGap:true});
-        }else replacement.postMessage({type:'stream-resume'});
+          replacement.start({sessionId:activeSession.sessionId,meetingId:activeSession.meetingId,recordingId:activeSession.recordingId,baseOffsetMs:Number(state.sessionOffset)||0,resumeAtMs:currentOffset(),coverageGap:true});
+        }else replacement.resumePending();
       },2000);
     };
-    state.liveTranscriptionWorker=worker;return worker;
+    state.liveTranscriptionWorker=worker;state.liveAsrProvider=provider;return provider;
   }
   async function resumePendingAsr() {
     if(!loadLiveSttPreference(localStorage))return;
-    try{if(await hasPendingAsrWindows())ensureLiveTranscriptionWorker().postMessage({type:'stream-resume'});}
+    try{if(await hasPendingAsrWindows())ensureLiveAsrProvider().resumePending();}
     catch(error){console.warn('Live transcription recovery queue could not be read',error);toast(liveSttFailureMessage('recovery'),true);}
   }
   async function startLiveTranscriptionCapture(recordingId) {
@@ -920,10 +921,10 @@
     let session=state.liveSessionId?state.liveSessions.get(state.liveSessionId):null;
     if(session?.hadError){state.liveStatus=liveSttFailureMessage('transcription');updateLiveTranscriptStatus();return false;}
     if(!session){
-      const worker=ensureLiveTranscriptionWorker(),sessionId=crypto.randomUUID();
+      const provider=ensureLiveAsrProvider(),sessionId=crypto.randomUUID();
       session={sessionId,meetingId:state.meeting.id,recordingId,pendingWrites:0,savedCount:0,hadError:false,completeReceived:false,finalized:false};
       state.liveSessions.set(sessionId,session);state.liveSessionId=sessionId;state.liveDraft='';state.liveStatus='載入模型…';
-      worker.postMessage({type:'stream-start',sessionId,meetingId:session.meetingId,recordingId,baseOffsetMs:Number(state.sessionOffset)||0});
+      provider.start({sessionId,meetingId:session.meetingId,recordingId,baseOffsetMs:Number(state.sessionOffset)||0});
     }
     let context;
     try{
@@ -933,8 +934,8 @@
       const node=new AudioWorkletNode(context,'streaming-audio-processor',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1],channelCount:1});
       const captureBaseElapsedMs=Math.max(0,currentOffset()-(Number(state.sessionOffset)||0));
       node.port.onmessage=({data})=>{
-        if(data?.type==='pcm'&&state.liveTranscriptionWorker&&state.liveSessions.has(session.sessionId)){
-          state.liveTranscriptionWorker.postMessage({type:'stream-audio',sessionId:session.sessionId,samples:data.samples,sampleRate:16000,elapsedMs:(Number(state.sessionOffset)||0)+captureBaseElapsedMs+(Number(data.elapsedMs)||0)},[data.samples]);
+        if(data?.type==='pcm'&&state.liveAsrProvider&&state.liveSessions.has(session.sessionId)){
+          state.liveAsrProvider.pushAudio({sessionId:session.sessionId,samples:new Float32Array(data.samples),sampleRate:16000,elapsedMs:(Number(state.sessionOffset)||0)+captureBaseElapsedMs+(Number(data.elapsedMs)||0)});
         }
       };
       source.connect(node);node.connect(context.destination);await context.resume();
@@ -943,7 +944,7 @@
       console.warn('Live transcription capture could not start',error);
       try{await context?.close();}catch{}
       session.hadError=true;state.liveStatus=liveSttFailureMessage('startup');updateLiveTranscriptStatus();
-      if(session.sessionId===state.liveSessionId){state.liveTranscriptionWorker?.postMessage({type:'stream-stop',sessionId:session.sessionId});}
+      if(session.sessionId===state.liveSessionId){state.liveAsrProvider?.cancel(session.sessionId);}
       return false;
     }
   }
@@ -958,7 +959,7 @@
     }
     try{source?.disconnect();}catch{}
     try{await context?.close();}catch{}
-    if(finishSession&&sessionId&&state.liveTranscriptionWorker){state.liveTranscriptionWorker.postMessage({type:'stream-stop',sessionId});const session=state.liveSessions.get(sessionId);if(session)session.recordingStopped=true;state.liveSessionId=null;}
+    if(finishSession&&sessionId&&state.liveAsrProvider){state.liveAsrProvider.stop(sessionId);const session=state.liveSessions.get(sessionId);if(session)session.recordingStopped=true;state.liveSessionId=null;}
   }
   async function handleUnexpectedRecordingEnd(recorder,message) {
     if(state.recorder!==recorder||state.unexpectedEndHandled||state.stoppingTracks)return;
