@@ -38,4 +38,4 @@ The helper process loads one model and then accepts bounded binary frames. Each 
 
 ## Validation
 
-Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, Apple Silicon, energy readings and failure cases.
+Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time and CPU utilization. When Metal is enabled, also report helper GPU command-buffer time and its share of helper wall time; this is a proxy for helper GPU use, not whole-device GPU utilization. Apple Silicon results require Apple Silicon hardware. A host platform probe is not evidence of engine availability or transcription quality.

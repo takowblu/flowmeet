@@ -8,6 +8,7 @@ const {
   realTimeFactor,
   summarizeRuns,
   energyReading,
+  scoreHeldOutTerminology,
 } = require('../scripts/speech-benchmark.js');
 
 test('manifest validates audio metadata and content hashes', () => {
@@ -42,4 +43,77 @@ test('unavailable energy measurements stay null rather than becoming invented ze
   assert.equal(energyReading(null), null);
   assert.equal(energyReading(12.4), 12.4);
   assert.throws(() => energyReading(-1), /non-negative/);
+});
+
+test('held-out terminology scoring deduplicates normalized glossary entries and counts overlaps independently', () => {
+  const result = scoreHeldOutTerminology({
+    glossary: {
+      terms: ['Flowmeet', 'ＡＩ', 'AI', 'AI meeting'],
+      source: 'project glossary frozen before evaluation',
+      predeclaredAt: '2026-01-01T00:00:00.000Z',
+    },
+    records: [{
+      id: 'meeting-test-001', split: 'test',
+      referenceText: 'Flowmeet AI meeting. AI',
+      hypothesisText: 'flowmeet ai meeting AI AI',
+    }],
+  });
+
+  assert.equal(result.measurement.includes('does not establish'), true);
+  assert.equal(result.leakageControls.frozenBeforeScoring, true);
+  assert.equal(result.leakageControls.recordsScored, 1);
+  assert.equal(result.matching.duplicateGlossaryEntriesRemoved, 1);
+  assert.equal(result.matching.glossaryTermCount, 3);
+  assert.match(result.matching.overlapRule, /independently/);
+  assert.deepEqual(result.terms.map(term => [term.term, term.referenceOccurrences, term.hypothesisOccurrences]), [
+    ['Flowmeet', 1, 1], ['ＡＩ', 2, 3], ['AI meeting', 1, 1],
+  ]);
+  assert.equal(result.totals.truePositive, 4);
+  assert.equal(result.totals.falsePositive, 1);
+  assert.equal(result.totals.falseNegative, 0);
+  assert.equal(result.totals.referenceTermCount, 3);
+  assert.equal(result.totals.recognizedTermCount, 3);
+  assert.equal(result.totals.precision, 4 / 5);
+  assert.equal(result.totals.recall, 1);
+  assert.ok(Math.abs(result.totals.f1 - (8 / 9)) < Number.EPSILON * 2);
+});
+
+test('held-out terminology scoring rejects non-held-out records and a glossary frozen after scoring starts', () => {
+  const glossary = {
+    terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
+  };
+  const record = { id: 'one', split: 'test', referenceText: 'Flowmeet', hypothesisText: '' };
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary, records: [{ ...record, split: 'train' }],
+  }), /split must be test or heldout/);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary: { ...glossary, predeclaredAt: '2999-01-03T00:00:00Z' },
+    records: [record],
+  }), /frozen before held-out scoring/);
+});
+
+test('held-out terminology scoring returns null recall when the reference has no glossary terms', () => {
+  const result = scoreHeldOutTerminology({
+    glossary: {
+      terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
+    },
+    records: [{ id: 'one', split: 'heldout', referenceText: '一般詞句', hypothesisText: 'Flowmeet' }],
+  });
+  assert.equal(result.totals.referenceOccurrences, 0);
+  assert.equal(result.totals.hypothesisOccurrences, 1);
+  assert.equal(result.totals.precision, 0);
+  assert.equal(result.totals.recall, null);
+  assert.equal(result.totals.f1, null);
+});
+
+test('held-out terminology F1 is zero when glossary terms are missed entirely', () => {
+  const result = scoreHeldOutTerminology({
+    glossary: {
+      terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
+    },
+    records: [{ id: 'one', split: 'test', referenceText: 'Flowmeet', hypothesisText: '' }],
+  });
+  assert.equal(result.totals.precision, null);
+  assert.equal(result.totals.recall, 0);
+  assert.equal(result.totals.f1, 0);
 });
