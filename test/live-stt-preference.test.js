@@ -58,7 +58,7 @@ test('model resource details are collapsed and remain before the recording actio
   assert.match(styles, /\.live-stt-details summary[^\n]*min-height: 44px/);
   const index = require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8');
   assert.match(index, /live-stt-preference\.js\?v=issue10-stt-ux/);
-  assert.match(index, /app\.js\?v=issue20-terms/);
+  assert.match(index, /app\.js\?v=issue27-native-whisper/);
   assert.match(index, /styles\.css\?v=issue10-stt-ux/);
 });
 

@@ -7,7 +7,7 @@
   const loadTranscriptHeight = () => { try { const value=Number(localStorage.getItem('meetroom:transcript-height')); return Number.isFinite(value)&&value>=100&&value<=650?value:0; } catch { return 0; } };
   const loadAudioInputDevice = () => { try { return localStorage.getItem('meetroom:audio-input-device')||''; } catch { return ''; } };
   const loadAudioInputLabel = () => { try { return localStorage.getItem('meetroom:audio-input-label')||''; } catch { return ''; } };
-  const state = { data: null, meeting: null, route: null, stream: null, recorder: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), sourceUpload: Promise.resolve(), sourceUploadWarned: false, chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveSegmentCache: new Map(), asrStorageWarningShown: false, liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project:'all',assignee:'all',status:'all',sortKey:'dueDate',sortDirection:'asc' } };
+  const state = { data: null, meeting: null, route: null, stream: null, chunks: [], chunkSequence: 0, chunkPersist: Promise.resolve(), sourceUpload: Promise.resolve(), sourceUploadWarned: false, chunkSaveError: null, pendingAudio: null, sessionRecordingId: null, liveTranscriptionWorker: null, liveAudioContext: null, liveAudioSource: null, liveAudioNode: null, liveSessionId: null, liveSessions: new Map(), liveSegmentCache: new Map(), asrStorageWarningShown: false, liveDraft: '', liveStatus: '', liveLagMs: 0, unexpectedEndHandled: false, stoppingTracks: false, transcriptionMessage: '', transcriptionBusy: false, transcriptionWorker: null, nativeWhisperAvailable: false, startedAt: 0, elapsed: 0, timer: null, saving: false, canContinueRecording: false, audioInputSwitching: false, audioInputStarting: false, transcriptHeightPx: loadTranscriptHeight(), audioInputDeviceId: loadAudioInputDevice(), audioInputLabel: loadAudioInputLabel(), activeAudioInputLabel: '', defaultAudioInputGroupId: '', defaultAudioInputLabel: '', audioInputDevices: [], audioInputsLoaded: false, audioInputError: '', audioInputStatus: '可選擇系統預設、內建或外接麥克風。', filters: { work: 'all', projectWork: 'all' }, workTable: { project:'all',assignee:'all',status:'all',sortKey:'dueDate',sortDirection:'asc' } };
 
   const escapeHtml = (value = '') => String(value).replace(/[&<>"']/g, (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
   function updateAudioInputStatus() { const status=$('#audio-input-status');if(!status)return;status.textContent=state.audioInputError||state.audioInputStatus;status.dataset.kind=state.audioInputError?'error':'info';status.hidden=!state.audioInputError&&state.audioInputStatus==='可選擇系統預設、內建或外接麥克風。'; }
@@ -480,6 +480,25 @@
     };
     await processRecording(0);
   }
+  async function transcribeNativeRecordings() {
+    if(state.transcriptionBusy||!state.meeting)return;
+    if(!state.nativeWhisperAvailable){toast('原生 Whisper 尚未設定 CLI 與模型。可直接使用下方「產生逐字稿」的本機 Web Whisper。',true);return;}
+    const meetingId=state.meeting.id,recordings=[...(state.meeting.recordings||[])];
+    if(!recordings.length){toast('原生辨識已完成。');return;}
+    state.transcriptionBusy=true;
+    try{
+      for(let index=0;index<recordings.length;index++){
+        if(state.meeting?.id!==meetingId)break;
+        state.transcriptionMessage=`原生本機辨識 ${index+1}/${recordings.length}…`;renderMeeting(state.route);
+        const result=await api(`/api/meetings/${meetingId}/recordings/${encodeURIComponent(recordings[index].id)}/transcribe`,{method:'POST',body:json({language:'zh'})});
+        if(state.meeting?.id!==meetingId)return;
+        const existing=new Set(state.meeting.segments.map(item=>item.id));
+        state.meeting.segments.push(...result.segments.filter(item=>!existing.has(item.id)));
+      }
+      toast('原生本機辨識完成。');
+    }catch(error){toast(`原生辨識未完成：${error.message}。原有錄音和逐字稿仍保留。`,true);}
+    finally{state.transcriptionBusy=false;state.transcriptionMessage='';if(state.meeting?.id===meetingId){state.data=null;await render();}}
+  }
   function chooseExportAudio() {
     return new Promise((resolve)=>{
       modalRoot.innerHTML=`<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="export-audio-title"><header class="modal-head"><div><h2 id="export-audio-title">匯出錄音</h2><p>錄音會另存為 ZIP，不會塞進 JSON。</p></div><button class="modal-close" type="button" data-export-choice="cancel" aria-label="關閉">×</button></header><div class="modal-body"><p class="modal-message">需要攜帶錄音時，請選擇「包含錄音」。匯出會下載 JSON 資料和一份錄音 ZIP。</p></div><footer class="modal-footer"><button type="button" class="button button-secondary" data-export-choice="cancel">取消</button><button type="button" class="button button-secondary" data-export-choice="no">只匯出資料</button><button type="button" class="button button-primary" data-export-choice="yes">包含錄音 ZIP</button></footer></section></div>`;
@@ -688,7 +707,7 @@
         <section class="meeting-panel surface-card"><div class="panel-head"><div><p class="eyebrow">MEETING TRANSCRIPT</p><h2 class="section-title">逐字稿 <span id="transcript-count" class="review-count">${m.segments.length}</span></h2><span class="transcript-speaker-note" id="transcript-speaker-note" ${hasUnassignedSpeaker?'':'hidden'}>發言者尚未區分</span></div><span class="meeting-meta">${m.status==='live'?'錄音中':'會議內容'}</span></div>
           <div class="transcript-scroll" id="transcript-scroll"><div class="transcript-body">${segmentMarkup||`<div class="transcript-empty"><span>◌</span><strong>目前沒有逐字稿</strong><p>可在下方補登逐字稿。</p></div>`}<div id="transcript-live-results"></div></div>${liveTranscriptMarkup}</div>
           <div class="transcript-resize-grip" id="transcript-resize-grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="逐字稿高度調整分隔條；向下拖曳可放大，向上拖曳可縮小" aria-valuemin="140" aria-valuemax="650" aria-valuenow="${state.transcriptHeightPx||500}" aria-controls="transcript-scroll" title="向下拖曳放大，向上拖曳縮小"><span aria-hidden="true"></span></div>
-          ${hasSavedRecording&&m.status!=='live'&&!streamPending?`<div class="transcript-ai-actions">${button(state.transcriptionBusy?'cancel-transcription':'transcribe-recordings',state.transcriptionBusy?'取消辨識':m.segments.length?'✦ 追加本機辨識':'✦ 產生逐字稿',!m.segments.length,state.transcriptionBusy?'':'')}<span>${escapeHtml(transcriptStatus)}</span></div>`:''}
+          ${hasSavedRecording&&m.status!=='live'&&!streamPending?`<div class="transcript-ai-actions">${button(state.transcriptionBusy?'cancel-transcription':'transcribe-recordings',state.transcriptionBusy?'取消辨識':m.segments.length?'✦ 追加本機辨識':'✦ 產生逐字稿',!m.segments.length,state.transcriptionBusy?'':'')}${state.nativeWhisperAvailable?button('transcribe-native','原生 Whisper（本機）',false,state.transcriptionBusy?'disabled':''):!pagesMode?'<span class="transcript-engine-note">原生 CLI 為選用設定；目前可用本機 Web Whisper</span>':''}<span>${escapeHtml(transcriptStatus)}</span></div>`:''}
           ${m.status==='completed'?'':`<form class="manual-transcript" data-form="manual-transcript"><textarea name="text" aria-label="補登逐字稿" rows="3" placeholder="貼上或補登一段逐字稿…" required></textarea><div class="manual-transcript-timecode"><label for="manual-transcript-timecode">時間碼（分:秒）</label><input id="manual-transcript-timecode" name="timecode" type="text" inputmode="numeric" pattern="[0-9]{1,6}:[0-5][0-9]" maxlength="9" value="${durationText(currentOffset())}" aria-describedby="manual-transcript-timecode-hint" required><small id="manual-transcript-timecode-hint">預設目前會議時間，可手動調整；例如 03:25</small></div><small class="manual-transcript-hint">Enter 送出 · Shift+Enter 換行</small><div class="manual-transcript-bottom"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）"><button class="button button-secondary button-small">新增逐字稿</button></div></form>`}
           ${recordingsMarkup?`<details class="recording-footer recording-collection"><summary><strong>錄音檔</strong><span>${savedRecordings.length} 段 · 共 ${durationText(recordedDuration)}</span></summary><div class="recording-list">${recordingsMarkup}</div></details>`:`<div class="recording-footer"><span>${m.audio?`錄音檔已保存 · ${(m.audio.bytes/1024/1024).toFixed(1)} MB`:m.audioDetailsLoading?'正在載入已保存錄音…':'尚未保存錄音'}</span></div>`}
         </section>
@@ -1180,6 +1199,7 @@
     if(action==='refresh-audio-inputs') { state.audioInputError='';await refreshAudioInputs();return; }
     if(action==='test-audio-input') { await testAudioInput();return; }
     if(action==='transcribe-recordings') { await transcribeMeetingRecordings(); return; }
+    if(action==='transcribe-native') { await transcribeNativeRecordings(); return; }
     if(action==='cancel-transcription') { state.transcriptionWorker?.terminate();state.transcriptionWorker=null;state.decodedTranscriptionAudio=null;state.transcriptionBusy=false;state.transcriptionMessage='';await render();toast('已取消逐字稿辨識。');return; }
     if(action==='toggle-menu') { $('.sidebar').classList.toggle('is-open'); return; }
     if(action==='return-live') { await navigateTo(`#meeting/${state.meeting.id}`); return; }
@@ -1265,5 +1285,6 @@
   });
   window.addEventListener('hashchange',()=>{ if(ignoreNextHashChange){ignoreNextHashChange=false;return;} void render(); });
   render();
+  void api('/api/speech/capabilities').then(({speech})=>{state.nativeWhisperAvailable=!!speech?.engines?.whisperNative?.available;if(state.route?.page==='meeting')renderMeeting(state.route);}).catch(()=>{});
   void resumePendingAsr();
 })();

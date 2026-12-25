@@ -411,6 +411,32 @@ async function handle(req, res) {
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
     return success(res, { segment: mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)) }, 201);
   }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/recordings\/([^/]+)\/transcribe$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), recordingId = decodeURIComponent(match[2]);
+    meetingById(meetingId);
+    const recording = db.prepare('SELECT * FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
+    if (!recording) fail(404, 'Saved recording is unavailable for this meeting.', 'not_found');
+    const audioPath = path.resolve(dataDir, recording.file_path);
+    if (!audioPath.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`)) fail(500, 'Stored audio path is invalid.', 'storage_error');
+    if (!whisperNative.capabilities().available) fail(503, 'Optional native Whisper CLI and model are not configured. Use local Web Whisper or configure the CLI and model.', 'engine_unavailable');
+    const body = await readJSON(req), language = body.language === 'zh' || body.language === 'en' ? body.language : 'auto';
+    let output;
+    try { output = await whisperNative.transcribeFile(audioPath, { language }); }
+    catch (error) { fail(error.code === 'engine_unavailable' ? 503 : 502, error.message, error.code || 'engine_failed'); }
+    const createdAt = now(), segments = [];
+    const insert = db.prepare('INSERT INTO transcript_segments (id,meeting_id,timestamp_ms,speaker,text,transcription_source,recording_id,created_at) VALUES (?,?,?,?,?,?,?,?)');
+    for (const item of output) {
+      const timestampMs = validTimestamp(Number(recording.offset_ms) + item.timestampMs);
+      const existing = db.prepare('SELECT * FROM transcript_segments WHERE meeting_id=? AND recording_id=? AND transcription_source=? AND timestamp_ms=? AND text=?').get(meetingId, recordingId, 'whisper-native', timestampMs, item.text);
+      if (existing) { segments.push(mapSegment(existing)); continue; }
+      const segmentId = id();
+      insert.run(segmentId, meetingId, timestampMs, '未標記', requireText(item.text, 'Transcript text', 20000), 'whisper-native', recordingId, createdAt);
+      segments.push(mapSegment(db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId)));
+    }
+    db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
+    return success(res, { segments });
+  }
   match = routeMatch(url, /^\/api\/segments\/([^/]+)$/);
   if (method === 'PATCH' && match) {
     const segmentId = decodeURIComponent(match[1]), old = db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId);

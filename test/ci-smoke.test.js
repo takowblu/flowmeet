@@ -241,3 +241,23 @@ test('reconciles an orphaned pending recording after a service restart', async (
   assert.equal(checkDatabase.prepare('SELECT COUNT(*) AS n FROM pending_recordings WHERE file_path=?').get(relativePath).n, 0);
   checkDatabase.close();
 });
+
+test('native transcription only accepts a recording owned by the requested meeting', async () => {
+  const response = await fetch(`${baseUrl}/api/meetings/meet_weekly/recordings/missing-recording/transcribe`, { method: 'POST' });
+  assert.equal(response.status, 404);
+  const body = await response.json();
+  assert.equal(body.error.code, 'not_found');
+});
+
+test('native transcription requires an owned recording and reports unavailable engine', async () => {
+  const owned = await fetch(`${baseUrl}/api/meetings/meet_weekly/recordings/issue-one-recording/transcribe`, { method: 'POST' });
+  assert.equal(owned.status, 503);
+  assert.equal((await owned.json()).error.code, 'engine_unavailable');
+
+  const bootstrap = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+  const otherMeeting = bootstrap.meetings.find(item => item.id !== 'meet_weekly');
+  assert.ok(otherMeeting);
+  const crossMeeting = await fetch(`${baseUrl}/api/meetings/${otherMeeting.id}/recordings/issue-one-recording/transcribe`, { method: 'POST' });
+  assert.equal(crossMeeting.status, 404);
+  assert.equal((await crossMeeting.json()).error.code, 'not_found');
+});

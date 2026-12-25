@@ -13,6 +13,18 @@ GitHub Actions 尚未啟用：目前 PAT 缺少 GitHub 要求的 `workflow` scop
 
 需要 Node.js 22.5 或更新版本。執行 `node server.js`，再開啟 <http://127.0.0.1:4173>。本機 SQLite 和錄音放在 `data/`，不會提交到 Git。
 
+### Optional native Whisper on macOS
+
+Local Web Whisper remains available by default. To show the optional native Whisper action in the meeting review UI, install a compatible `whisper-cli` executable and a GGML model locally, then start Flowmeet with `FLOWMEET_WHISPER_CLI` and `FLOWMEET_WHISPER_MODEL` pointing to those files:
+
+```sh
+FLOWMEET_WHISPER_CLI=/absolute/path/to/whisper-cli FLOWMEET_WHISPER_MODEL=/absolute/path/to/ggml-model.bin node server.js
+```
+
+Keep both files on the Mac. The server checks both paths at startup and only transcribes recordings already stored under its own data directory.
+
+The native CLI and model are not bundled or downloaded by Flowmeet. If either setting is missing, the native action is hidden and Web Whisper remains available. Native transcription is still local and does not fall back to a cloud service. Performance and accuracy depend on the selected model and Mac. No Apple Silicon acceleration or accuracy improvement is claimed until measured on hardware.
+
 ## 專案結構
 
 - `public/`：GitHub Pages 服務和 Agent 匯出提示詞。
