@@ -13,6 +13,8 @@ const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 4173);
 const JSON_LIMIT = 1024 * 1024;
+const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
+const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
 
@@ -61,8 +63,8 @@ async function readBody(req, limit = JSON_LIMIT) {
   if (tooLarge) fail(413, 'Request body is too large.', 'body_too_large');
   return Buffer.concat(chunks);
 }
-async function readJSON(req) {
-  const raw = await readBody(req);
+async function readJSON(req, limit = JSON_LIMIT) {
+  const raw = await readBody(req, limit);
   if (!raw.length) return {};
   const contentType = String(req.headers['content-type'] || '');
   if (!contentType.includes('application/json')) fail(415, 'Expected application/json.', 'unsupported_media_type');
@@ -476,10 +478,10 @@ async function handle(req, res) {
   if (method === 'POST' && match) {
     const meetingId = decodeURIComponent(match[1]);
     meetingById(meetingId);
-    const body = await readJSON(req), recordingId = requireText(body.recordingId, 'Recording id', 120);
+    const body = await readJSON(req, CANDIDATE_JSON_LIMIT), recordingId = requireText(body.recordingId, 'Recording id', 120);
     const recording = db.prepare('SELECT id,offset_ms,duration_ms FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
     if (!recording) fail(404, 'Source recording not found for this meeting.', 'recording_not_found');
-    if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > 500) fail(400, 'Candidate must contain between 1 and 500 timed transcript segments.', 'invalid_candidate');
+    if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT) fail(400, `Candidate must contain between 1 and ${TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT} timed transcript segments.`, 'invalid_candidate');
     const segments = body.segments.map((item) => {
       const timestampMs = validTimestamp(item?.timestampMs);
       const start = Number(recording.offset_ms) || 0, end = start + (Number(recording.duration_ms) || 0);

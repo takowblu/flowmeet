@@ -142,6 +142,28 @@ test('stores a transcript rerun as a review candidate without changing saved tra
   assert.deepEqual(Buffer.from(await unchangedAudio.arrayBuffer()), Buffer.from('original-audio'));
 });
 
+test('accepts candidates with more than 500 lines while bounding candidate payload and segment count', async () => {
+  const recordingId = 'long-candidate-source-recording';
+  const audioResponse = await fetch(`${baseUrl}/api/meetings/meet_weekly/audio`, {
+    method: 'POST', headers: { 'content-type': 'audio/webm', 'x-recording-id': recordingId, 'x-recording-duration-ms': '4000000' },
+    body: Buffer.from('original-audio'),
+  });
+  assert.equal(audioResponse.status, 201);
+  const segments = Array.from({ length: 501 }, (_, index) => ({ timestampMs: index * 1000, speaker: '未標記', text: `候選片段 ${index + 1}` }));
+  const response = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recordingId, segments }),
+  });
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).candidate.segments.length, 501);
+  const tooMany = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recordingId, segments: Array.from({ length: 10001 }, (_, index) => ({ timestampMs: index, text: '受限候選' })) }),
+  });
+  assert.equal(tooMany.status, 400);
+  assert.equal((await tooMany.json()).error.code, 'invalid_candidate');
+});
+
 test('exposes per-line candidate adoption and labels adopted text without replacement', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.match(app, /data-action="adopt-transcript-candidate"/);
