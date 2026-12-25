@@ -21,8 +21,10 @@ final class LocalServiceSupervisor {
         let appDirectory = resources.appendingPathComponent("app", isDirectory: true)
         let node = resources.appendingPathComponent("Runtime/node")
         let server = appDirectory.appendingPathComponent("server.js")
-        let dataDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Flowmeet", isDirectory: true)
+        let dataDirectory = ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_DATA_DIR"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Flowmeet", isDirectory: true)
 
         guard FileManager.default.isExecutableFile(atPath: node.path),
               FileManager.default.fileExists(atPath: server.path) else {

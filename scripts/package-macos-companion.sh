@@ -57,7 +57,9 @@ cp -R "$ROOT_DIR/lib/." "$WORK_DIR/Flowmeet.app/Contents/Resources/app/lib/"
 rsync -a "$ROOT_DIR/public/" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/app/public/"
 cp "$ROOT_DIR/macos/FlowmeetApp/Info.plist" "$WORK_DIR/Flowmeet.app/Contents/Info.plist"
+mkdir -p "$WORK_DIR/swift-module-cache"
 swiftc -O -framework AppKit -framework Security -o "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet" \
+  -module-cache-path "$WORK_DIR/swift-module-cache" \
   "$ROOT_DIR/macos/FlowmeetApp/main.swift"
 
 NODE_BUNDLE="$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime/node"
