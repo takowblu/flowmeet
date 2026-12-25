@@ -28,7 +28,7 @@ function fakeChild({ holdWrites = false, suppressReady = false, ignoreStop = fal
     if (!holdWrites) queueMicrotask(() => callback?.());
     return true;
   };
-  child.kill = (signal) => { child.killed = true; child.lastSignal = signal; if (!hangOnKill) { child.exitCode = signal === 'SIGKILL' ? 137 : 143; queueMicrotask(() => child.emit('exit', child.exitCode, signal)); } return true; };
+  child.kill = (signal) => { child.killed = true; child.lastSignal = signal; if (!hangOnKill) { child.exitCode = signal === 'SIGKILL' ? 137 : 143; queueMicrotask(() => { child.emit('exit', child.exitCode, signal); child.emit('close', child.exitCode, signal); }); } return true; };
   return child;
 }
 
@@ -150,5 +150,19 @@ test('a helper spawn error followed by close does not poison the next start', as
   await assert.rejects(manager.start({ sessionId:'spawn-fails' }), { code:'helper_spawn_failed' });
   await manager.start({ sessionId:'spawn-retry' });
   assert.equal(children.length, 2);
+  manager.close();
+});
+
+test('buffered stdout from a retired child cannot enter the replacement session', async (t) => {
+  const { manager, children } = configured(t);
+  await manager.start({ sessionId:'stdout-old' });
+  const old = children[0];
+  manager.cancel('stdout-old');
+  await manager.start({ sessionId:'stdout-new' });
+  old.stdout.emit('data', eventFrame('final', { timestampMs:3, endMs:4, text:'late old output' }));
+  children[1].stdout.emit('data', eventFrame('partial', { timestampMs:5, endMs:6, text:'new output' }));
+  const history = manager.getSession('stdout-new').history;
+  assert.equal(history.some((event)=>event.text==='late old output'), false);
+  assert.equal(history.some((event)=>event.text==='new output'), true);
   manager.close();
 });
