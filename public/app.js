@@ -247,15 +247,19 @@
   }
   async function persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs=0) {
     const db=await openRecordingDB();
-    await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite');tx.objectStore('recordingChunks').put({id:`${meetingId}:${sequence}`,meetingId,sequence,timestampMs,sessionOffsetMs,blob});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('錄音片段保存失敗。'));}).catch(error=>{if(error?.name==='QuotaExceededError')throw new Error('瀏覽器儲存空間不足，錄音片段未能保存。請結束錄音並匯出備份。');throw error;});
+    await new Promise((resolve,reject)=>{const tx=db.transaction('recordingChunks','readwrite');tx.objectStore('recordingChunks').put({id:`${meetingId}:${sequence}`,meetingId,sequence,timestampMs,sessionOffsetMs,blob});tx.oncomplete=resolve;tx.onerror=(event)=>reject(event.target.error||tx.error);tx.onabort=()=>reject(tx.error||new Error('錄音片段保存失敗。'));});
     if(!pagesMode){state.sourceUpload=state.sourceUpload.then(()=>uploadSpooledChunk(meetingId,sequence));}
+  }
+  async function uploadRecordingChunk(item) {
+    const {meetingId,sequence}=item;
+    await api(`/api/meetings/${meetingId}/audio-chunks`,{method:'POST',headers:{'content-type':item.blob.type||'application/octet-stream','x-audio-chunk-index':String(sequence),'x-recording-offset-ms':String(item.sessionOffsetMs||0),'x-recording-timestamp-ms':String(item.timestampMs||0)},body:item.blob});
   }
   async function uploadSpooledChunk(meetingId,sequence) {
     const id=`${meetingId}:${sequence}`,item=await localReadRecordingChunk(id);if(!item)return;
     let delayMs=1000;
     while(true){
       try{
-        await api(`/api/meetings/${meetingId}/audio-chunks`,{method:'POST',headers:{'content-type':item.blob.type||'application/octet-stream','x-audio-chunk-index':String(sequence),'x-recording-offset-ms':String(item.sessionOffsetMs||0),'x-recording-timestamp-ms':String(item.timestampMs||0)},body:item.blob});
+        await uploadRecordingChunk(item);
         await deleteLocalRecordingChunk(id);return;
       }catch(error){if(!state.sourceUploadWarned){toast(`錄音片段已先保存到本機佇列，正在重試上傳：${error.message}`,true);state.sourceUploadWarned=true;}await new Promise((resolve)=>setTimeout(resolve,delayMs));delayMs=Math.min(delayMs*2,15000);}
     }
@@ -332,7 +336,7 @@
   function audioObjectURL(id,blob) { const existing=browserAudioUrls.get(id); if(existing)return existing; const url=URL.createObjectURL(blob); browserAudioUrls.set(id,url); return url; }
   function replaceAudioObjectURL(id) { const existing=browserAudioUrls.get(id); if(existing)URL.revokeObjectURL(existing); browserAudioUrls.delete(id); }
   window.addEventListener('pagehide',()=>{ for(const url of browserAudioUrls.values())URL.revokeObjectURL(url); browserAudioUrls.clear(); });
-  window.addEventListener('beforeunload',(event)=>{if(state.recorder&&state.recorder.state!=='inactive'){event.preventDefault();event.returnValue='';}});
+  window.addEventListener('beforeunload',(event)=>{if(state.recorder||state.pendingAudio||state.chunks.length){event.preventDefault();event.returnValue='';}});
   const parseBody=(options)=>{try{return JSON.parse(options.body||'{}')}catch{return {}}};
   async function localBootstrap() {
     let projects=await localAll('projects');
@@ -500,6 +504,12 @@
     for(const item of chunks){const ext=audioExtension(item.blob?.type),name=`chunks/${safeFileName(item.meetingId)}-${String(item.sequence).padStart(6,'0')}.${ext}`;files.push({name,blob:item.blob});manifest.chunks.push({file:name,id:item.id,meetingId:item.meetingId,sequence:item.sequence,timestampMs:item.timestampMs,sessionOffsetMs:item.sessionOffsetMs||0,type:item.blob?.type||'application/octet-stream'});}
     files.unshift({name:'manifest.json',blob:new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'})});return {files,manifest};
   }
+  // Failed writes and all later chunks form an ordered, memory-only tail.
+  // Keep it separate from IndexedDB cleanup until the recording is saved.
+  async function chunksForExport() {
+    const stored=await localAllRecordingChunks();
+    return stored.concat(state.chunks);
+  }
   async function exportBackup() {
     if(!pagesMode){toast('本機版資料位於 data/ 資料夾。',true);return;}
     try {
@@ -508,7 +518,7 @@
       const names=['projects','meetings','segments','captures','tasks'];
       const data={};for(const name of names)data[name]=await localAll(name);
       const audio=await localAll('audio');
-      const recordingChunks=await localAllRecordingChunks();
+      const recordingChunks=await chunksForExport();
       const date=new Date().toISOString().slice(0,10),archive=includeAudio?await recordingZipFiles(audio,recordingChunks):null;
       const payload={format:'meetroom-backup',version:1,exportedAt:new Date().toISOString(),data,audio:[],recordingChunks:[],recordingArchive:archive?.manifest||null};
       downloadBlob(new Blob([JSON.stringify(payload)],{type:'application/json'}),`meetroom-backup-${date}.json`);
@@ -521,7 +531,7 @@
     try {
       const includeAudio=await chooseExportAudio();if(includeAudio===null)return;
       await state.chunkPersist;
-      const [projects,meetings,segments,captures,tasks,audio,recordingChunks]=await Promise.all([localAll('projects'),localAll('meetings'),localAll('segments'),localAll('captures'),localAll('tasks'),localAll('audio'),localAllRecordingChunks()]);
+      const [projects,meetings,segments,captures,tasks,audio,recordingChunks]=await Promise.all([localAll('projects'),localAll('meetings'),localAll('segments'),localAll('captures'),localAll('tasks'),localAll('audio'),chunksForExport()]);
       const project=kind==='project'?projects.find((item)=>item.id===id):projects.find((item)=>item.id===meetings.find((item)=>item.id===id)?.projectId);
       const selectedMeeting=kind==='meeting'?meetings.find((item)=>item.id===id):null;
       if(kind==='project'&&!project)throw new Error('找不到這個專案。');
@@ -666,7 +676,7 @@
       ${m.agenda?`<section class="meeting-agenda surface-card"><strong>會議議程</strong><p>${escapeHtml(m.agenda).replace(/\n/g,'<br>')}</p></section>`:''}
       ${isReview&&pending.length?`<div class="meeting-review-banner"><div><strong>還有 ${pending.length} 項內容待確認</strong><p>確認待辦後，工作會加入專案追蹤清單。</p></div></div>`:''}
       <div class="recording-toolbar ${recorderActive?'is-recording':''}">
-        <div class="recording-left"><span class="recording-pill ${recorderActive?'is-live':recorderPaused?'is-paused':''}"><i class="record-dot"></i>${saveFailed?'錄音尚未保存':interrupted?'錄音已中斷':recorderPaused?'錄音已暫停':recorderActive?'錄音中':canContinue?'等待下一段錄音':m.status==='scheduled'?'尚未錄音':m.status==='review'?'錄音已保存':'錄音已封存'}</span><strong class="record-timer" id="record-timer">${durationText(interrupted?(interruptedChunks.at(-1)?.timestampMs||0):(state.elapsed||recordedDuration))}</strong><span class="transcription-state" id="transcription-state">${saveFailed?'此段錄音未能上傳；重試保存前請勿開始下一段。':recorderPaused?'錄音已暫停；按「繼續錄音」即可接續同一段。':interrupted?`頁面重新載入，錄音已中斷；已保存 ${interruptedCount} 個片段。`:canContinue?'上一段已保存；可開始下一段或結束會議。':transcriptStatus}</span></div>
+        <div class="recording-left"><span class="recording-pill ${recorderActive?'is-live':recorderPaused?'is-paused':''}"><i class="record-dot"></i>${saveFailed?'錄音尚未保存':interrupted?'錄音已中斷':recorderPaused?'錄音已暫停':recorderActive?'錄音中':canContinue?'等待下一段錄音':m.status==='scheduled'?'尚未錄音':m.status==='review'?'錄音已保存':'錄音已封存'}</span><strong class="record-timer" id="record-timer">${durationText(interrupted?(interruptedChunks.at(-1)?.timestampMs||0):(state.elapsed||recordedDuration))}</strong><span class="transcription-state" id="transcription-state">${state.chunkSaveError?escapeHtml(state.chunkSaveError):saveFailed?'此段錄音未能上傳；重試保存前請勿開始下一段。':recorderPaused?'錄音已暫停；按「繼續錄音」即可接續同一段。':interrupted?`頁面重新載入，錄音已中斷；已保存 ${interruptedCount} 個片段。`:canContinue?'上一段已保存；可開始下一段或結束會議。':transcriptStatus}</span></div>
         <span class="record-helper">${saveFailed?'重試成功後才可續錄或結束會議。':recorderPaused?'暫停期間不計入錄音時間。':interrupted?'已保存的錄音段與逐字稿仍保留，可進入會後整理。':m.status==='live'?'可暫停、保存一段後續錄，或結束會議。':'逐字稿會依錄音時間排序。'}</span>
         <div class="recording-device-control"><label for="audio-input-device">麥克風</label><div class="recording-device-row"><select id="audio-input-device" aria-label="選擇錄音麥克風" ${state.audioInputSwitching||state.audioInputStarting?'disabled':''}>${audioInputOptionsMarkup()}</select><button type="button" class="recording-device-refresh" data-action="refresh-audio-inputs" aria-label="重新掃描麥克風" title="重新掃描麥克風" ${recorderActive||recorderPaused||state.audioInputSwitching||state.audioInputStarting?'disabled':''}>↻</button><button type="button" class="recording-device-refresh recording-device-test" data-action="test-audio-input" aria-label="測試所選麥克風" title="短暫測試，不會保存音訊" ${recorderActive||recorderPaused||state.audioInputSwitching||state.audioInputStarting?'disabled':''}>測試</button></div><small id="audio-input-status" data-kind="${state.audioInputError?'error':'info'}" role="status" ${state.audioInputError||(recorderActive||recorderPaused)&&state.activeAudioInputLabel||state.audioInputSwitching||state.audioInputStarting?'':'hidden'}>${escapeHtml(state.audioInputError?state.audioInputError:state.audioInputStarting?'正在啟動所選麥克風…':state.audioInputSwitching?'正在保存目前片段並切換麥克風…':(recorderActive||recorderPaused)&&state.activeAudioInputLabel?`錄音實際使用：「${state.activeAudioInputLabel}」。`:state.audioInputStatus)}</small></div>
       </div>
@@ -935,30 +945,53 @@
     if(recorder.state!=='inactive')await new Promise((resolve)=>{recorder.addEventListener('stop',resolve,{once:true});try{recorder.stop();}catch{resolve();}});
     await stopLiveAudioCapture(true);stopStreamTracks();
     await state.chunkPersist.catch(()=>{});
+    if(state.chunks.length) {
+      try {
+        await saveRecordingSegment();
+        toast(`${message}。已保存中斷前的錄音。`,true);
+      } catch {
+        renderMeeting(state.route);
+        toast(`${message}。${state.chunkSaveError}`,true);
+      }
+      return;
+    }
     state.recorder=null;state.canContinueRecording=false;
     state.audioInputStatus='麥克風連線中斷。';
     if(state.meeting?.status==='live')renderMeeting(state.route);
     toast(`${message}。已盡力保存目前錄音片段，可按「保存已錄片段並進入整理」恢復。`,true);
   }
   async function persistRecordingChunkUntilSaved(meetingId,blob,sequence,timestampMs,sessionOffsetMs) {
-    let delayMs=1000;
-    while(true) {
-      try { await persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs); return; }
-      catch(error) {
-        const label=$('#transcription-state');if(label)label.textContent=`錄音片段正在等待保存重試：${error.message}；錄音會繼續。`;
-        if(!state.chunkRetryWarned){toast(`錄音片段保存遇到問題，系統會持續重試；錄音仍會繼續。${error.message}`,true);state.chunkRetryWarned=true;}
-        await new Promise((resolve)=>setTimeout(resolve,delayMs));
-        delayMs=Math.min(delayMs*2,15000);
+    if(!state.chunkSaveError) {
+      for(let attempt=0;attempt<3;attempt++) {
+        try {
+          await persistRecordingChunk(meetingId,blob,sequence,timestampMs,sessionOffsetMs);
+          return;
+        } catch(error) {
+          const full=error?.name==='QuotaExceededError';
+          if(!full&&attempt<2) {
+            await new Promise(resolve=>setTimeout(resolve,1000*2**attempt));
+            continue;
+          }
+          const reason=full?'瀏覽器儲存空間不足':'錄音片段寫入失敗';
+          const action=pagesMode?'請儘快停止錄音，匯出含錄音的備份並騰出空間後重試。':'請儘快停止錄音並確認本機服務可用，再重試保存。';
+          state.chunkSaveError=`${reason}，部分錄音只在記憶體中，請勿關閉或重新整理頁面。${action}`;
+          const label=$('#transcription-state');
+          if(label)label.textContent=state.chunkSaveError;
+          toast(state.chunkSaveError,true);
+          break;
+        }
       }
     }
+    state.chunks.push({id:`${meetingId}:${sequence}`,meetingId,blob,sequence,timestampMs,sessionOffsetMs});
   }
   async function startRecordingSession() {
     const m=state.meeting; if(!m||state.audioInputStarting)return false;
+    if(state.pendingAudio||state.chunks.length){toast('請先保存尚未寫入的錄音。',true);return false;}
     syncAudioInputSelectionFromControl();state.audioInputStarting=true;const deviceSelect=$('#audio-input-device');if(deviceSelect)deviceSelect.disabled=true;
     let preferredInputId=state.audioInputDeviceId,preferredInputLabel=state.audioInputLabel;
     const previousStatus=m.status;let reopenedMeeting=false;
     const savedSpool=pagesMode?[]:await localRecordingChunks(m.id), serverNext=pagesMode?0:Number(m.audioRecovery?.chunks||0), spoolNext=savedSpool.reduce((next,item)=>Math.max(next,Number(item.sequence)+1),0);
-    state.chunks=[];state.chunkSequence=Math.max(serverNext,spoolNext);state.chunkPersist=Promise.resolve();state.sourceUpload=Promise.resolve();for(const item of savedSpool.sort((a,b)=>a.sequence-b.sequence))state.sourceUpload=state.sourceUpload.then(()=>uploadSpooledChunk(m.id,item.sequence));state.chunkSaveError=null;state.pendingChunkBytes=0;state.chunkRetryWarned=false;state.chunkBacklogWarned=false;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
+    state.chunks=[];state.chunkSequence=Math.max(serverNext,spoolNext);state.chunkPersist=Promise.resolve();state.sourceUpload=Promise.resolve();for(const item of savedSpool.sort((a,b)=>a.sequence-b.sequence))state.sourceUpload=state.sourceUpload.then(()=>uploadSpooledChunk(m.id,item.sequence));state.chunkSaveError=null;state.pendingChunkBytes=0;state.chunkBacklogWarned=false;state.sessionOffset=state.elapsed;state.runOffset=state.elapsed;
     try {
       if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) throw new Error('此瀏覽器不支援錄音');
       if(pagesMode) await clearLocalRecordingChunks(m.id);
@@ -1011,17 +1044,24 @@
     await startRecordingSession();
   }
   async function saveRecordingSegment() {
+    if(state.segmentSave)return state.segmentSave;
+    state.segmentSave=stopAndSaveSegment();
+    try { return await state.segmentSave; }
+    finally { state.segmentSave=null; }
+  }
+  async function stopAndSaveSegment() {
     if(!state.meeting||!state.recorder)return false;
     const recorder=state.recorder,offsetMs=Number(state.sessionOffset)||0,durationMs=Math.max(0,currentOffset()-offsetMs);
     if(recorder.state!=='inactive')await new Promise((resolve)=>{recorder.onstop=resolve;try{recorder.stop();}catch{resolve();}});
     await state.chunkPersist;
     if(!pagesMode)await state.sourceUpload;
     await stopLiveAudioCapture(true);
-    const savedChunks=pagesMode?await localRecordingChunks(state.meeting.id):[];
+    const meetingId=state.chunks[0]?.meetingId||state.meeting.id;
+    const savedChunks=pagesMode?(await localRecordingChunks(meetingId)).concat(state.chunks):[];
     const blob=savedChunks.length?new Blob(savedChunks.map((item)=>item.blob),{type:recorder.mimeType||'audio/webm'}):null;
     stopStreamTracks();state.recorder=null;stopTimer();state.startedAt=0;state.elapsed=offsetMs+durationMs;
-    if(blob?.size)state.pendingAudio={id:state.sessionRecordingId||crypto.randomUUID(),blob,offsetMs,durationMs};
-    else if(!pagesMode&&state.chunkSequence)state.pendingAudio={id:state.sessionRecordingId||crypto.randomUUID(),offsetMs,durationMs,commitChunks:true};
+    if(blob?.size)state.pendingAudio={meetingId,id:state.sessionRecordingId||crypto.randomUUID(),blob,offsetMs,durationMs};
+    else if(!pagesMode&&state.chunkSequence)state.pendingAudio={meetingId,id:state.sessionRecordingId||crypto.randomUUID(),offsetMs,durationMs,commitChunks:true};
     state.sessionRecordingId=null;
     if(state.pendingAudio)await uploadPendingRecording();
     const savedRecording=!!blob?.size||(!pagesMode&&state.chunkSequence>0);
@@ -1042,9 +1082,27 @@
   async function uploadPendingRecording() {
     if(!state.pendingAudio||!state.meeting)return false;
     const pending=state.pendingAudio;
-    if(pending.commitChunks)await api(`/api/meetings/${state.meeting.id}/audio-chunks/commit`,{method:'POST',headers:{'x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)}});
-    else await api(`/api/meetings/${state.meeting.id}/audio`,{method:'POST',headers:{'content-type':pending.blob.type||'audio/webm','x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)},body:pending.blob});
-    if(state.pendingAudio?.id===pending.id)state.pendingAudio=null;
+    if(pending.meetingId!==state.meeting.id)throw new Error('請返回原會議保存錄音。');
+    if(pending.upload)return pending.upload;
+    pending.upload=savePendingAudio(pending);
+    try { return await pending.upload; }
+    finally { pending.upload=null; }
+  }
+  async function savePendingAudio(pending) {
+    if(pending.commitChunks) {
+      // The server requires contiguous indices. Retry only the unacknowledged
+      // suffix, including when the commit response itself is lost.
+      while(state.chunks.length) {
+        await uploadRecordingChunk(state.chunks[0]);
+        state.chunks.shift();
+      }
+      await api(`/api/meetings/${pending.meetingId}/audio-chunks/commit`,{method:'POST',headers:{'x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)}});
+    } else await api(`/api/meetings/${pending.meetingId}/audio`,{method:'POST',headers:{'content-type':pending.blob.type||'audio/webm','x-recording-id':pending.id,'x-recording-offset-ms':String(pending.offsetMs),'x-recording-duration-ms':String(pending.durationMs)},body:pending.blob});
+    if(state.pendingAudio===pending) {
+      state.pendingAudio=null;
+      state.chunks=[];
+      state.chunkSaveError=null;
+    }
     return true;
   }
   function recorderTransition(recorder,method,eventName,expectedState) {
@@ -1163,7 +1221,7 @@
     if(target.dataset.action==='close-modal' && target.classList.contains('modal-backdrop') && event.target.closest('.modal-card')) return;
     if(target.tagName==='A' && target.hasAttribute('href')) {
       $('.sidebar').classList.remove('is-open');
-      if(state.meeting?.status==='live' && target.hash!==`#meeting/${state.meeting.id}`) { event.preventDefault(); if(confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？')) { const destination=target.hash; await finishMeeting(); location.hash=destination; } }
+      if(state.meeting?.status==='live' && target.hash!==`#meeting/${state.meeting.id}`) { event.preventDefault(); if(confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？')) { const destination=target.hash; await finishMeeting(); if(!state.pendingAudio&&!state.chunks.length)location.hash=destination; } }
       return;
     }
     event.preventDefault();
