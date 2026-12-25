@@ -29,18 +29,20 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S native/live-whisper -B build/live-whisper -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -S native/live-whisper -B build/live-whisper -DCMAKE_BUILD_TYPE=Release -DFLOWMEET_ENABLE_RESOURCE_METRICS=ON
       - run: cmake --build build/live-whisper --config Release --target flowmeet-whisper-live
-      - name: Record Apple Silicon runner identity
-        if: matrix.runner == 'macos-15'
+      - name: Record native runner identity
         run: |
-          test "$(uname -m)" = arm64
+          if [ '${{ matrix.runner }}' = 'macos-15' ]; then
+            test "$(uname -m)" = arm64
+          else
+            test "$(uname -m)" = x86_64
+          fi
           uname -a
           sw_vers
           sysctl -n machdep.cpu.brand_string || true
           grep -E 'CMAKE_SYSTEM_PROCESSOR|Including METAL backend' build/live-whisper/CMakeCache.txt build/live-whisper/CMakeFiles/CMakeOutput.log || true
       - name: Download benchmark model
-        if: matrix.runner == 'macos-15'
         run: |
           mkdir -p build/speech-benchmark
           curl --fail --location --retry 4 --retry-delay 3 \
@@ -48,13 +50,11 @@ jobs:
             --output build/speech-benchmark/ggml-base-q5_1.bin
           echo '422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898  build/speech-benchmark/ggml-base-q5_1.bin' | shasum -a 256 -c -
       - name: Build PCM fixture decoder
-        if: matrix.runner == 'macos-15'
         run: |
           clang++ -std=c++17 -O2 \
             -I build/live-whisper/_deps/whisper_cpp-src/examples \
             scripts/pcm-to-f32.cpp -o build/speech-benchmark/pcm-to-f32
       - name: Run native helper speech benchmark
-        if: matrix.runner == 'macos-15'
         run: |
           node scripts/run-live-whisper-benchmark.js \
             --manifest docs/common-voice-zh-tw-19-sample.json \
@@ -63,12 +63,12 @@ jobs:
             --model build/speech-benchmark/ggml-base-q5_1.bin \
             --pcm-decoder build/speech-benchmark/pcm-to-f32 \
             --whisper-revision "$(git -C build/live-whisper/_deps/whisper_cpp-src rev-parse HEAD)" \
-            --output build/speech-benchmark/arm64-live-whisper.json \
+            --output build/speech-benchmark/live-whisper.json \
             --repetitions 5
-      - name: Upload Apple Silicon runtime benchmark
-        if: always() && matrix.runner == 'macos-15'
+      - name: Upload native runtime benchmark
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: arm64-live-whisper-${{ github.sha }}
-          path: build/speech-benchmark/arm64-live-whisper.json
+          name: live-whisper-${{ matrix.runner }}-${{ github.sha }}
+          path: build/speech-benchmark/live-whisper.json
           if-no-files-found: ignore

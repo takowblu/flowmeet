@@ -86,6 +86,20 @@ function createFrameReader(child) {
   let stderr = '';
   let stderrLineRemainder = '';
   let metalDevicePickedLine = null;
+  let metalGpuCommandBufferTimeNs = 0;
+  let metalGpuCommandBufferSamples = 0;
+
+  function captureStderrLine(line) {
+    if (/ggml_metal_init: picking default device:/i.test(line)) metalDevicePickedLine = line.trim();
+    const match = line.match(/FLOWMEET_METAL_GPU_COMMAND_BUFFER_NS=(\d+)/);
+    if (match) {
+      const value = Number(match[1]);
+      if (Number.isSafeInteger(value) && value > 0) {
+        metalGpuCommandBufferTimeNs += value;
+        metalGpuCommandBufferSamples += 1;
+      }
+    }
+  }
 
   child.stdout.on('data', chunk => {
     try {
@@ -114,8 +128,7 @@ function createFrameReader(child) {
     const text = chunk.toString('utf8');
     const lines = (stderrLineRemainder + text).split(/\r?\n/);
     stderrLineRemainder = lines.pop() || '';
-    const picked = lines.find(line => /ggml_metal_init: picking default device:/i.test(line));
-    if (picked) metalDevicePickedLine = picked.trim();
+    lines.forEach(captureStderrLine);
     stderr = (stderr + text).slice(-12000);
   });
   child.stdin.on('error', error => {
@@ -133,9 +146,7 @@ function createFrameReader(child) {
     }
   });
   child.on('close', () => {
-    if (!metalDevicePickedLine && /ggml_metal_init: picking default device:/i.test(stderrLineRemainder)) {
-      metalDevicePickedLine = stderrLineRemainder.trim();
-    }
+    if (stderrLineRemainder) captureStderrLine(stderrLineRemainder);
     closed = true;
     for (const waiter of waiters.splice(0)) {
       clearTimeout(waiter.timer);
@@ -146,6 +157,8 @@ function createFrameReader(child) {
   return {
     get stderr() { return stderr; },
     get metalDevicePickedLine() { return metalDevicePickedLine; },
+    get metalGpuCommandBufferTimeNs() { return metalGpuCommandBufferTimeNs; },
+    get metalGpuCommandBufferSamples() { return metalGpuCommandBufferSamples; },
     waitFor(predicate, timeoutMs = 120000) {
       if (streamError) return Promise.reject(streamError);
       const frameIndex = frames.findIndex(predicate);
@@ -176,7 +189,9 @@ async function runClip({ helper, model, backend, fixture }) {
   const startedAt = performance.now();
   const child = spawn(helper, [model, backend], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: backend === 'metal' ? { ...process.env, GGML_METAL_SHARED_BUFFERS_ENABLE: '1' } : process.env,
+    env: backend === 'metal'
+      ? { ...process.env, GGML_METAL_SHARED_BUFFERS_ENABLE: '1', FLOWMEET_METAL_RESOURCE_METRICS: '1' }
+      : process.env,
   });
   const reader = createFrameReader(child);
   try {
@@ -185,6 +200,8 @@ async function runClip({ helper, model, backend, fixture }) {
     const readyAt = performance.now();
     if (ready.type === 'error') throw new Error(`native helper failed before decoding: ${ready.code || ready.message}`);
 
+    const gpuTimeAtInferenceStartNs = reader.metalGpuCommandBufferTimeNs;
+    const gpuSamplesAtInferenceStart = reader.metalGpuCommandBufferSamples;
     const pcm = fs.readFileSync(fixture.pcmPath);
     for (let start = 0; start < fixture.sampleCount; start += MAX_FRAME_SAMPLES) {
       const count = Math.min(MAX_FRAME_SAMPLES, fixture.sampleCount - start);
@@ -196,11 +213,15 @@ async function runClip({ helper, model, backend, fixture }) {
     }
     queueBuffer(child.stdin, encodeFrame('stop'));
     const finalEvents = [];
+    let completionEvent = null;
     for (;;) {
       const event = await reader.waitFor(frame => ['final', 'partial', 'complete', 'error'].includes(frame.type));
       if (event.type === 'error') throw new Error(`native helper inference failed: ${event.code || event.message}`);
       if (event.type === 'final') finalEvents.push(event);
-      if (event.type === 'complete') break;
+      if (event.type === 'complete') {
+        completionEvent = event;
+        break;
+      }
     }
     const completedAt = performance.now();
     const processExit = new Promise((resolve, reject) => {
@@ -214,6 +235,13 @@ async function runClip({ helper, model, backend, fixture }) {
       ? reader.stderr.split(/\r?\n/).filter(line => /metal/i.test(line)).slice(-20)
       : [];
     const metalRuntimeConfirmed = backend === 'cpu' || Boolean(reader.metalDevicePickedLine);
+    const inferenceWallMs = Number.isFinite(completionEvent?.inferenceWallMs)
+      ? completionEvent.inferenceWallMs
+      : completedAt - readyAt;
+    const metalGpuCommandBufferSampleCount = reader.metalGpuCommandBufferSamples - gpuSamplesAtInferenceStart;
+    const metalGpuCommandBufferTimeMs = backend === 'cpu' || metalGpuCommandBufferSampleCount > 0
+      ? (reader.metalGpuCommandBufferTimeNs - gpuTimeAtInferenceStartNs) / 1e6
+      : null;
     const text = finalEvents.map(event => event.text || '').join(' ').trim();
     return {
       success: true,
@@ -222,6 +250,21 @@ async function runClip({ helper, model, backend, fixture }) {
       metalLogLines,
       metalDevicePickedLine: reader.metalDevicePickedLine,
       metalRuntimeConfirmed,
+      cpuMetricsAvailable: completionEvent?.cpuMetricsAvailable === true,
+      cpuUserMs: Number.isFinite(completionEvent?.cpuUserMs) ? completionEvent.cpuUserMs : null,
+      cpuSystemMs: Number.isFinite(completionEvent?.cpuSystemMs) ? completionEvent.cpuSystemMs : null,
+      cpuTimeMs: Number.isFinite(completionEvent?.cpuTimeMs) ? completionEvent.cpuTimeMs : null,
+      inferenceWallMs,
+      logicalCpuCount: Number.isInteger(completionEvent?.logicalCpuCount) ? completionEvent.logicalCpuCount : null,
+      cpuCoreEquivalentUtilizationPercent: Number.isFinite(completionEvent?.cpuCoreEquivalentUtilizationPercent)
+        ? completionEvent.cpuCoreEquivalentUtilizationPercent : null,
+      cpuCapacitySharePercent: Number.isFinite(completionEvent?.cpuCapacitySharePercent)
+        ? completionEvent.cpuCapacitySharePercent : null,
+      metalGpuCommandBufferTimeMs,
+      metalGpuCommandBufferSampleCount,
+      gpuBusyWallSharePercent: metalGpuCommandBufferTimeMs !== null && inferenceWallMs > 0
+        ? metalGpuCommandBufferTimeMs / inferenceWallMs * 100 : null,
+      gpuTelemetryAvailable: backend === 'cpu' || metalGpuCommandBufferSampleCount > 0,
       text,
       cer: characterErrorRate(fixture.reference, text),
       exactMatch: normalizeTranscript(fixture.reference) === normalizeTranscript(text),
@@ -251,6 +294,7 @@ function summarize(rows, repetitions, fixtureCount) {
   for (const backend of ['cpu', 'metal']) {
     const selected = rows.filter(row => row.backend === backend);
     const completeReps = [];
+    const resourceCompleteReps = [];
     for (let rep = 1; rep <= repetitions; rep += 1) {
       const repRows = selected.filter(row => row.rep === rep);
       if (repRows.length !== fixtureCount || repRows.some(row => !row.success
@@ -266,8 +310,35 @@ function summarize(rows, repetitions, fixtureCount) {
         corpusWallMs: totalMs,
         corpusRtf: totalMs / audioMs,
       });
+      const resourceMetricsAvailable = repRows.every(row => row.cpuMetricsAvailable === true
+        && Number.isFinite(row.cpuTimeMs)
+        && Number.isFinite(row.cpuUserMs)
+        && Number.isFinite(row.cpuSystemMs)
+        && Number.isFinite(row.inferenceWallMs)
+        && Number.isInteger(row.logicalCpuCount)
+        && row.inferenceWallMs > 0
+        && (backend === 'cpu' || row.gpuTelemetryAvailable === true));
+      if (resourceMetricsAvailable) {
+        const inferenceWallMs = repRows.reduce((total, row) => total + row.inferenceWallMs, 0);
+        const cpuTimeMs = repRows.reduce((total, row) => total + row.cpuTimeMs, 0);
+        const logicalCpuCount = repRows.reduce((total, row) => total + row.logicalCpuCount, 0) / fixtureCount;
+        const gpuCommandBufferTimeMs = repRows.reduce((total, row) => total + (row.metalGpuCommandBufferTimeMs || 0), 0);
+        resourceCompleteReps.push({
+          rep,
+          cpuUserMs: repRows.reduce((total, row) => total + row.cpuUserMs, 0),
+          cpuSystemMs: repRows.reduce((total, row) => total + row.cpuSystemMs, 0),
+          cpuTimeMs,
+          inferenceWallMs,
+          cpuCoreEquivalentUtilizationPercent: cpuTimeMs / inferenceWallMs * 100,
+          cpuCapacitySharePercent: logicalCpuCount > 0 ? cpuTimeMs / inferenceWallMs / logicalCpuCount * 100 : null,
+          gpuCommandBufferTimeMs,
+          gpuBusyWallSharePercent: gpuCommandBufferTimeMs / inferenceWallMs * 100,
+        });
+      }
     }
     const metric = key => completeReps.length ? summarizeRuns(completeReps.map(row => row[key])) : null;
+    const resourceMetric = key => resourceCompleteReps.length
+      ? summarizeRuns(resourceCompleteReps.map(row => row[key])) : null;
     output[backend] = {
       attempted: selected.length,
       successful: selected.filter(row => row.success).length,
@@ -279,6 +350,15 @@ function summarize(rows, repetitions, fixtureCount) {
       exactMatchRateByRepetition: metric('exactMatchRate'),
       corpusWallMsByRepetition: metric('corpusWallMs'),
       corpusRtfByRepetition: metric('corpusRtf'),
+      resourceCompleteRepetitions: resourceCompleteReps.length,
+      cpuUserMsByRepetition: resourceMetric('cpuUserMs'),
+      cpuSystemMsByRepetition: resourceMetric('cpuSystemMs'),
+      cpuTimeMsByRepetition: resourceMetric('cpuTimeMs'),
+      cpuCoreEquivalentUtilizationPercentByRepetition: resourceMetric('cpuCoreEquivalentUtilizationPercent'),
+      cpuCapacitySharePercentByRepetition: resourceMetric('cpuCapacitySharePercent'),
+      gpuCommandBufferTimeMsByRepetition: resourceMetric('gpuCommandBufferTimeMs'),
+      gpuBusyWallSharePercentByRepetition: resourceMetric('gpuBusyWallSharePercent'),
+      resourceRepetitions: resourceCompleteReps,
       repetitions: completeReps,
     };
   }
@@ -302,7 +382,7 @@ async function main(args = process.argv.slice(2)) {
     }
     const modelHash = sha256(fs.readFileSync(options.model));
     const result = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       recordedAt: new Date().toISOString(),
       device: {
         platform: process.platform,
@@ -325,8 +405,12 @@ async function main(args = process.argv.slice(2)) {
         repetitions: options.repetitions,
         backendOrder: 'Alternates CPU→Metal and Metal→CPU by corpus repetition.',
         timing: 'Cold end-to-end includes helper process startup, model load, PCM transfer, inference, and final event. MP3 decode to PCM is done before timing.',
-        crossArchitectureComparison: `Not a controlled cross-machine comparison: this run uses the live helper protocol and a GitHub-hosted VM; the Intel pilot used a fresh-process CLI on physical hardware. The Intel CLI revision was c331e9ca30b539cb5104150cabd654b6d6cd011c; this run uses ${options.whisperRevision}.`,
-        energy: 'Not measured; hosted CI runners do not expose a valid battery-energy measurement.',
+        crossArchitectureComparison: `The paired macos-15-intel and macos-15 VM artifacts use the same live helper protocol, engine revision (${options.whisperRevision}), model, fixtures, and repetitions. They are hosted VM results, not physical Mac comparisons. Do not compare directly with the earlier physical Intel CLI pilot, which used whisper.cpp c331e9ca30b539cb5104150cabd654b6d6cd011c.`,
+        resourceMetrics: {
+          cpu: 'Per-helper getrusage user/system CPU time inside whisper_full. CPU core-equivalent utilization is CPU time divided by inference wall time; CPU capacity share additionally divides by logical processor count.',
+          gpu: 'Summed Metal command-buffer GPUStartTime-to-GPUEndTime duration from the pinned ggml-metal backend. Its ratio to helper inference wall time is a helper GPU busy-time proxy, not whole-device GPU utilization.',
+          energy: 'Watt-hour and battery-discharge readings are not required or inferred from CPU/GPU time.',
+        },
       },
       summary: summarize(rows, options.repetitions, fixtures.length),
       rows,
@@ -334,7 +418,8 @@ async function main(args = process.argv.slice(2)) {
     fs.mkdirSync(path.dirname(path.resolve(options.output)), { recursive: true });
     fs.writeFileSync(options.output, `${JSON.stringify(result, null, 2)}\n`);
     const cpu = result.summary.cpu;
-    if (cpu.successful !== cpu.attempted || cpu.completeRepetitions !== options.repetitions) {
+    if (cpu.successful !== cpu.attempted || cpu.completeRepetitions !== options.repetitions
+        || cpu.resourceCompleteRepetitions !== options.repetitions) {
       process.exitCode = 1;
     }
   } finally {

@@ -10,7 +10,11 @@ Build or install whisper.cpp separately for the host architecture. `FLOWMEET_WHI
 
 ## Current limits
 
-One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. Apple Silicon remains untested. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
+One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
+
+A first `macos-15` arm64 GitHub-hosted VM run identified itself as `Apple M1 (Virtual)`. The Flowmeet live helper completed 60/60 CPU attempts over five passes; weighted CER was 42.0%, exact match was 33.3%, median cold corpus wall time was 22.13 seconds and median RTF was 0.491 on the small CC0 read-speech sample. Those results are VM evidence, not an Apple Silicon Mac measurement. The first Metal-requested run did not retain device-selection evidence, so it has no valid Metal timing or utilization result. See the #21 issue and PR #40 for the corrected paired Intel/arm64 benchmark and its raw artifacts.
+
+The updated benchmark records helper-process CPU user/system time and CPU capacity share, plus completed Metal command-buffer GPU time and its share of inference wall time when Metal timestamps are available. These are resource-use proxies; the GPU ratio describes this helper's Metal command buffers, not whole-device utilization. No watt-hour or battery-discharge reading is required or inferred.
 
 Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper does not guarantee spelling, and the browser Web Whisper path does not accept a prompt through the pinned Transformers.js API. A same-sample prompt experiment is documented with its leakage caveat in the benchmark report.
 
@@ -38,4 +42,4 @@ The helper process loads one model and then accepts bounded binary frames. Each 
 
 ## Validation
 
-Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor and energy proxies. Apple Silicon results require Apple Silicon hardware. The #21 validation issue remains open for representative meeting audio, Apple Silicon, energy readings and failure cases.
+Compare the native adapter with the current browser Whisper path using the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, terminology accuracy, real-time factor, CPU time/utilization and GPU command-buffer time/utilization proxies. Hosted arm64 VM results do not prove performance on a user-owned Apple Silicon Mac. The #21 validation issue remains open for representative meeting audio, physical M-series behavior and failure cases.

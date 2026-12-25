@@ -63,6 +63,26 @@ test('summary excludes failed metal attempts from complete repetition metrics', 
   assert.equal(result.metal.corpusWallMsByRepetition, null);
 });
 
+test('summary aggregates per-process CPU time and Metal command-buffer time separately', () => {
+  const common = {
+    rep: 1, success: true, cer: 0, exactMatch: true, durationMs: 1000, coldEndToEndMs: 500,
+    reference: '測試', cpuMetricsAvailable: true, cpuUserMs: 80, cpuSystemMs: 20,
+    cpuTimeMs: 100, inferenceWallMs: 400, logicalCpuCount: 8,
+  };
+  const result = summarize([
+    { ...common, backend: 'cpu', gpuTelemetryAvailable: true, metalGpuCommandBufferTimeMs: 0 },
+    { ...common, backend: 'metal', metalRuntimeConfirmed: true, gpuTelemetryAvailable: true, metalGpuCommandBufferTimeMs: 120 },
+  ], 1, 1);
+  assert.equal(result.cpu.resourceCompleteRepetitions, 1);
+  assert.equal(result.cpu.cpuTimeMsByRepetition.median, 100);
+  assert.equal(result.cpu.cpuCoreEquivalentUtilizationPercentByRepetition.median, 25);
+  assert.equal(result.cpu.cpuCapacitySharePercentByRepetition.median, 3.125);
+  assert.equal(result.cpu.gpuCommandBufferTimeMsByRepetition.median, 0);
+  assert.equal(result.metal.resourceCompleteRepetitions, 1);
+  assert.equal(result.metal.gpuCommandBufferTimeMsByRepetition.median, 120);
+  assert.equal(result.metal.gpuBusyWallSharePercentByRepetition.median, 30);
+});
+
 test('live benchmark sends protocol frames to a fresh helper and records timings and transcript', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-live-helper-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -87,8 +107,17 @@ process.stdin.on('data', chunk => {
     if (type === 1) event(128, { backendRequested: process.argv[3] });
     if (type === 3) {
       event(130, { timestampMs: 0, endMs: 1000, text: '測試' });
-      event(131, {});
-      if (process.argv[3] === 'metal') process.stderr.write('ggml_metal_init: picking default device: Apple M1\\n' + 'diagnostic line\\n'.repeat(1000));
+      event(131, {
+        cpuMetricsAvailable: true,
+        cpuUserMs: 8,
+        cpuSystemMs: 2,
+        cpuTimeMs: 10,
+        inferenceWallMs: 20,
+        logicalCpuCount: 8,
+        cpuCoreEquivalentUtilizationPercent: 50,
+        cpuCapacitySharePercent: 6.25,
+      });
+      if (process.argv[3] === 'metal') process.stderr.write('ggml_metal_init: picking default device: Apple M1\\nFLOWMEET_METAL_GPU_COMMAND_BUFFER_NS=5000000\\n' + 'diagnostic line\\n'.repeat(1000));
     }
   }
 });
@@ -110,6 +139,10 @@ process.stdin.on('data', chunk => {
   assert.ok(result.readyToCompleteMs >= 0);
   assert.match(result.metalDevicePickedLine, /picking default device/);
   assert.equal(result.metalRuntimeConfirmed, true);
+  assert.equal(result.cpuTimeMs, 10);
+  assert.equal(result.cpuCapacitySharePercent, 6.25);
+  assert.equal(result.metalGpuCommandBufferTimeMs, 5);
+  assert.equal(result.gpuTelemetryAvailable, true);
 });
 
 test('unlaunchable helper is recorded as a failed row instead of crashing the runner', async () => {
