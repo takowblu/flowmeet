@@ -170,6 +170,7 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var statusMenuItem: NSMenuItem?
     private var modelMenuItem: NSMenuItem?
+    private var modelStatus: String?
     private var terminationReplyPending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -190,15 +191,15 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
 
     private func startService(installModel: Bool) {
         supervisor.onStatus = { [weak self] message in
+            self?.modelStatus = message
             self?.statusMenuItem?.title = message
             self?.modelMenuItem?.isEnabled = !message.hasPrefix("downloading") && !message.hasPrefix("ready")
         }
         supervisor.start(installModel: installModel, onReady: { [weak self] url, bootstrapURL in
             guard let self else { return }
             self.baseURL = url
-            if self.statusMenuItem?.title.hasPrefix("ready") != true {
-                self.statusMenuItem?.title = "Local service ready; speech model status shown below"
-            }
+            if let modelStatus = self.modelStatus { self.statusMenuItem?.title = modelStatus }
+            else { self.statusMenuItem?.title = "Local service ready" }
             if ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_NO_OPEN"] != "1" {
                 NSWorkspace.shared.open(bootstrapURL)
             }
