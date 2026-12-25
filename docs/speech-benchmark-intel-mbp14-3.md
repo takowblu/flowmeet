@@ -18,12 +18,15 @@ The sample contains 12 short clips from the test split of `JacobLinCool/common_v
 
 CER uses the repository's `scripts/speech-benchmark.js` `characterErrorRate` function. One process was started per clip, so processing time includes CLI/model startup and audio decoding. Results are one pass per condition, with no repeat-run confidence interval.
 
-| Condition | Macro-average CER | Median wall time / audio (RTF) | Median wall time per clip |
+| Condition | Macro-average CER | Total wall time / audio (RTF) | Median wall time per clip |
 | --- | ---: | ---: | ---: |
-| No prompt | 41.7% | 0.469 | 1.76 s |
-| Corpus-derived glossary prompt | 20.3% | 0.500 | 1.87 s |
+| CPU, no prompt | 41.7% | 0.527 | 1.77 s |
+| Metal, no prompt | 41.7% | 0.868 | 3.13 s |
+| CPU, corpus-derived glossary prompt | 20.3% | 0.500 | 1.87 s |
 
 The second condition used a glossary assembled from terms present in this same 12-clip sample: `在家刷卡；人口結構；急速老化；新店端；星球大小；開源服務；松楓橋；土地認養；華頓商學院；旗六公路；模擬`. Because the prompt was derived from the evaluation references, its lower CER is contaminated by sample leakage. It only demonstrates that whisper.cpp accepts the prompt and that prompts can materially change output. Do not interpret the difference as an expected product accuracy gain.
+
+CPU and Metal each ran one process per clip with no prompt. All 12 runs succeeded. CPU used 23.753 seconds total and Metal used 39.094 seconds total. Only clips 000 and 006 produced different text between the two backends; macro CER was 41.7% for both. On this short sample, Metal was about 65% slower by total wall time. This result does not measure energy.
 
 Per-clip baseline results:
 
@@ -44,19 +47,20 @@ Per-clip baseline results:
 
 ## Metal result
 
-The binary was built with `GGML_METAL=ON`, and macOS reports Metal support for both GPUs. However, both the quantized `base-q5_1` and unquantized `base` models abort during model initialization with `GGML_ASSERT(buffer) failed` in `ggml_backend_buffer_is_host`. The CPU `-ng` path works. Therefore this run produced no valid Metal timing or accuracy result. Treat Intel Metal compatibility as blocked pending diagnosis; do not infer GPU performance from build success alone.
+The binary was built with `GGML_METAL=ON`, and macOS reports Metal support for both GPUs. In the sandbox, model initialization failed before inference. Running outside the sandbox with `GGML_METAL_SHARED_BUFFERS_ENABLE=1` allowed whisper.cpp to use the AMD Radeon Pro 560. The shared-buffer setting was necessary on this host: the default private-buffer path failed while creating a no-copy Metal buffer. Both `base-q5_1` and unquantized `base` completed the 11-second JFK sample with the shared-buffer setting. The 12-clip results above are from the same Metal route. This is an Intel Radeon result only; it says nothing about M-series performance.
 
 ## Reproduction outline
 
 1. Build whisper.cpp at the source revision above with `GGML_METAL=ON`.
 2. Download `base-q5_1` using whisper.cpp's `models/download-ggml-model.sh` script.
 3. Use the CC0 Common Voice Taiwan Mandarin test clips listed in the dataset manifest, verifying each audio file against its SHA-256 before scoring.
-4. For each clip, run `whisper-cli -ng -m ggml-base-q5_1.bin -f <clip> -l zh -np -nt`; repeat with `--prompt '<glossary>'` for the contaminated prompt experiment.
-5. Score output with the repository's `characterErrorRate` function. Record wall time around each child process and divide by clip duration for RTF.
+4. For the CPU condition, run `whisper-cli -ng -m ggml-base-q5_1.bin -f <clip> -l zh -np -nt`. For the Metal condition, use the same command without `-ng`, with `GGML_METAL_SHARED_BUFFERS_ENABLE=1` in the process environment.
+5. Repeat the CPU run with `--prompt '<glossary>'` for the contaminated prompt experiment.
+6. Score output with the repository's `characterErrorRate` function. Record wall time around each child process and divide by clip duration for RTF.
 
 ## Next validation
 
-- Diagnose the Intel Metal initialization failure and rerun CPU versus Metal if fixed.
+- Integrate or document the shared-buffer environment setting for packaged native whisper.cpp runs on affected Intel Macs.
 - Repeat on Apple Silicon before making any M-series performance claim.
-- Measure energy on battery or with a supported power meter; current timing data is not an energy measurement.
+- Measure energy on battery or with a supported power meter; the current timing data is not an energy measurement.
 - Use authorized, representative meeting audio and a glossary established before scoring to estimate product accuracy.

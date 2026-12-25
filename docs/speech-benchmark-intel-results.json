@@ -1,0 +1,397 @@
+{
+  "host": "MacBookPro14,3; Intel Core i7-7820HQ; macOS 13.7.6 (22H625)",
+  "gpu": "AMD Radeon Pro 560 via Metal",
+  "whisperCppRevision": "c331e9ca30b539cb5104150cabd654b6d6cd011c",
+  "model": "ggml-base-q5_1.bin",
+  "modelSha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+  "metalEnvironment": {
+    "GGML_METAL_SHARED_BUFFERS_ENABLE": "1"
+  },
+  "datasetManifest": "common-voice-zh-tw-19-sample.json",
+  "records": [
+    {
+      "file": "000.mp3",
+      "mode": "baseline",
+      "reference": "在家也可以刷卡",
+      "hypothesis": "飞走也可以刷卡",
+      "durationMs": 2808.0,
+      "processingMs": 1869.618416,
+      "rtf": 0.6658185242165242,
+      "cer": 0.2857142857142857,
+      "returncode": 0
+    },
+    {
+      "file": "001.mp3",
+      "mode": "baseline",
+      "reference": "我們的人口結構急速老化",
+      "hypothesis": "我們的人口結構急速老化",
+      "durationMs": 4716.0,
+      "processingMs": 1914.2471420000002,
+      "rtf": 0.4059048223070399,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "002.mp3",
+      "mode": "baseline",
+      "reference": "新店端",
+      "hypothesis": "新店端",
+      "durationMs": 3240.0,
+      "processingMs": 1608.084602,
+      "rtf": 0.49632240802469135,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "003.mp3",
+      "mode": "baseline",
+      "reference": "則正確的說明了星球的大小",
+      "hypothesis": "責政罪的說明了星球的大小",
+      "durationMs": 5076.0,
+      "processingMs": 1763.0506510000005,
+      "rtf": 0.34733070350669826,
+      "cer": 0.25,
+      "returncode": 0
+    },
+    {
+      "file": "004.mp3",
+      "mode": "baseline",
+      "reference": "開源服務",
+      "hypothesis": "開原服務",
+      "durationMs": 2988.0,
+      "processingMs": 1730.877336999999,
+      "rtf": 0.5792762172021415,
+      "cer": 0.25,
+      "returncode": 0
+    },
+    {
+      "file": "005.mp3",
+      "mode": "baseline",
+      "reference": "松楓橋",
+      "hypothesis": "松峰桥",
+      "durationMs": 3348.0,
+      "processingMs": 1569.3730089999995,
+      "rtf": 0.46874940531660675,
+      "cer": 0.6666666666666666,
+      "returncode": 0
+    },
+    {
+      "file": "006.mp3",
+      "mode": "baseline",
+      "reference": "土地認養案例",
+      "hypothesis": "「做」「理論」「養」「養」",
+      "durationMs": 3672.0,
+      "processingMs": 4470.339138,
+      "rtf": 1.2174126192810457,
+      "cer": 0.8333333333333334,
+      "returncode": 0
+    },
+    {
+      "file": "007.mp3",
+      "mode": "baseline",
+      "reference": "雖然我沒有辦法",
+      "hypothesis": "雖然我沒有辦法",
+      "durationMs": 3960.0,
+      "processingMs": 1688.6587269999982,
+      "rtf": 0.426428971464646,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "008.mp3",
+      "mode": "baseline",
+      "reference": "不過太晚發現",
+      "hypothesis": "不過泰文發信",
+      "durationMs": 3528.0,
+      "processingMs": 1642.6097949999985,
+      "rtf": 0.4655923455215415,
+      "cer": 0.5,
+      "returncode": 0
+    },
+    {
+      "file": "009.mp3",
+      "mode": "baseline",
+      "reference": "華頓商學院最受歡迎的談判課",
+      "hypothesis": "華棟山學院最受歡迎的唐潘克",
+      "durationMs": 5292.0,
+      "processingMs": 1838.486777,
+      "rtf": 0.3474086880196523,
+      "cer": 0.38461538461538464,
+      "returncode": 0
+    },
+    {
+      "file": "010.mp3",
+      "mode": "baseline",
+      "reference": "旗六公路",
+      "hypothesis": "自由以後更落",
+      "durationMs": 3132.0,
+      "processingMs": 1772.4953009999992,
+      "rtf": 0.5659308113026817,
+      "cer": 1.5,
+      "returncode": 0
+    },
+    {
+      "file": "011.mp3",
+      "mode": "baseline",
+      "reference": "你等我模擬",
+      "hypothesis": "你等我模擬。",
+      "durationMs": 3276.0,
+      "processingMs": 1884.724705,
+      "rtf": 0.5753127915140416,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "000.mp3",
+      "mode": "prompt",
+      "reference": "在家也可以刷卡",
+      "hypothesis": "飛舟也可以刷卡；",
+      "durationMs": 2808.0,
+      "processingMs": 2448.3080299999997,
+      "rtf": 0.8719045690883189,
+      "cer": 0.2857142857142857,
+      "returncode": 0
+    },
+    {
+      "file": "001.mp3",
+      "mode": "prompt",
+      "reference": "我們的人口結構急速老化",
+      "hypothesis": "我們的人口結構；急速老化；",
+      "durationMs": 4716.0,
+      "processingMs": 2206.8504900000007,
+      "rtf": 0.4679496374045803,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "002.mp3",
+      "mode": "prompt",
+      "reference": "新店端",
+      "hypothesis": "新店端；",
+      "durationMs": 3240.0,
+      "processingMs": 1619.5932939999977,
+      "rtf": 0.4998744734567894,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "003.mp3",
+      "mode": "prompt",
+      "reference": "則正確的說明了星球的大小",
+      "hypothesis": "哲正確地說明了星球的大小",
+      "durationMs": 5076.0,
+      "processingMs": 2050.8959060000043,
+      "rtf": 0.40403780654058397,
+      "cer": 0.16666666666666666,
+      "returncode": 0
+    },
+    {
+      "file": "004.mp3",
+      "mode": "prompt",
+      "reference": "開源服務",
+      "hypothesis": "開源服務",
+      "durationMs": 2988.0,
+      "processingMs": 1873.519905000002,
+      "rtf": 0.627014693775101,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "005.mp3",
+      "mode": "prompt",
+      "reference": "松楓橋",
+      "hypothesis": "松楓橋；",
+      "durationMs": 3348.0,
+      "processingMs": 1645.7097499999945,
+      "rtf": 0.49155010454002224,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "006.mp3",
+      "mode": "prompt",
+      "reference": "土地認養案例",
+      "hypothesis": "土地認養；",
+      "durationMs": 3672.0,
+      "processingMs": 1968.2979709999984,
+      "rtf": 0.5360288592047926,
+      "cer": 0.3333333333333333,
+      "returncode": 0
+    },
+    {
+      "file": "007.mp3",
+      "mode": "prompt",
+      "reference": "雖然我沒有辦法",
+      "hypothesis": "雖然我沒有辦法；",
+      "durationMs": 3960.0,
+      "processingMs": 1638.8168149999983,
+      "rtf": 0.41384263005050465,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "008.mp3",
+      "mode": "prompt",
+      "reference": "不過太晚發現",
+      "hypothesis": "不過泰文發信；",
+      "durationMs": 3528.0,
+      "processingMs": 1841.0386870000011,
+      "rtf": 0.521836362528345,
+      "cer": 0.5,
+      "returncode": 0
+    },
+    {
+      "file": "009.mp3",
+      "mode": "prompt",
+      "reference": "華頓商學院最受歡迎的談判課",
+      "hypothesis": "華頓商學院；最受歡迎的唐潘克",
+      "durationMs": 5292.0,
+      "processingMs": 2020.7931630000005,
+      "rtf": 0.3818581184807257,
+      "cer": 0.23076923076923078,
+      "returncode": 0
+    },
+    {
+      "file": "010.mp3",
+      "mode": "prompt",
+      "reference": "旗六公路",
+      "hypothesis": "地獄有公路；",
+      "durationMs": 3132.0,
+      "processingMs": 1653.1543230000025,
+      "rtf": 0.5278270507662843,
+      "cer": 0.75,
+      "returncode": 0
+    },
+    {
+      "file": "011.mp3",
+      "mode": "prompt",
+      "reference": "你等我模擬",
+      "hypothesis": "你等我模擬；",
+      "durationMs": 3276.0,
+      "processingMs": 1881.8581180000037,
+      "rtf": 0.5744377649572661,
+      "cer": 0.0,
+      "returncode": 0
+    },
+    {
+      "file": "000.mp3",
+      "mode": "baseline",
+      "reference": "在家也可以刷卡",
+      "hypothesis": "飞車也可以刷卡",
+      "durationMs": 2808.0,
+      "processingMs": 4318.315887,
+      "rtf": 1.537861783119658,
+      "returncode": 0
+    },
+    {
+      "file": "001.mp3",
+      "mode": "baseline",
+      "reference": "我們的人口結構急速老化",
+      "hypothesis": "我們的人口結構急速老化",
+      "durationMs": 4716.0,
+      "processingMs": 3082.412208,
+      "rtf": 0.6536073384223919,
+      "returncode": 0
+    },
+    {
+      "file": "002.mp3",
+      "mode": "baseline",
+      "reference": "新店端",
+      "hypothesis": "新店端",
+      "durationMs": 3240.0,
+      "processingMs": 2782.790049999999,
+      "rtf": 0.8588858179012343,
+      "returncode": 0
+    },
+    {
+      "file": "003.mp3",
+      "mode": "baseline",
+      "reference": "則正確的說明了星球的大小",
+      "hypothesis": "責政罪的說明了星球的大小",
+      "durationMs": 5076.0,
+      "processingMs": 3415.6378520000017,
+      "rtf": 0.6728994980299452,
+      "returncode": 0
+    },
+    {
+      "file": "004.mp3",
+      "mode": "baseline",
+      "reference": "開源服務",
+      "hypothesis": "開原服務",
+      "durationMs": 2988.0,
+      "processingMs": 2777.177266999999,
+      "rtf": 0.9294435297858096,
+      "returncode": 0
+    },
+    {
+      "file": "005.mp3",
+      "mode": "baseline",
+      "reference": "松楓橋",
+      "hypothesis": "松峰桥",
+      "durationMs": 3348.0,
+      "processingMs": 2683.284432000001,
+      "rtf": 0.8014589103942655,
+      "returncode": 0
+    },
+    {
+      "file": "006.mp3",
+      "mode": "baseline",
+      "reference": "土地認養案例",
+      "hypothesis": "「都」、「地」、「戀」、「案」、「地」。",
+      "durationMs": 3672.0,
+      "processingMs": 4074.092211,
+      "rtf": 1.109502236111111,
+      "returncode": 0
+    },
+    {
+      "file": "007.mp3",
+      "mode": "baseline",
+      "reference": "雖然我沒有辦法",
+      "hypothesis": "雖然我沒有辦法",
+      "durationMs": 3960.0,
+      "processingMs": 2790.5383599999996,
+      "rtf": 0.7046814040404039,
+      "returncode": 0
+    },
+    {
+      "file": "008.mp3",
+      "mode": "baseline",
+      "reference": "不過太晚發現",
+      "hypothesis": "不過泰文發信",
+      "durationMs": 3528.0,
+      "processingMs": 3180.0541140000005,
+      "rtf": 0.9013758826530613,
+      "returncode": 0
+    },
+    {
+      "file": "009.mp3",
+      "mode": "baseline",
+      "reference": "華頓商學院最受歡迎的談判課",
+      "hypothesis": "華棟山學院最受歡迎的唐潘克",
+      "durationMs": 5292.0,
+      "processingMs": 3445.611758000002,
+      "rtf": 0.6510982157974304,
+      "returncode": 0
+    },
+    {
+      "file": "010.mp3",
+      "mode": "baseline",
+      "reference": "旗六公路",
+      "hypothesis": "自由以後更落",
+      "durationMs": 3132.0,
+      "processingMs": 3589.031652000003,
+      "rtf": 1.1459232605363994,
+      "returncode": 0
+    },
+    {
+      "file": "011.mp3",
+      "mode": "baseline",
+      "reference": "你等我模擬",
+      "hypothesis": "你等我模擬。",
+      "durationMs": 3276.0,
+      "processingMs": 2954.657941000001,
+      "rtf": 0.9019102384004887,
+      "returncode": 0
+    }
+  ]
+}
