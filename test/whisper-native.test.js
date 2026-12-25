@@ -5,6 +5,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { createWhisperNativeAdapter } = require('../lib/whisper-native');
 
+test('native Whisper is an optional local UI path and Web Whisper remains available', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
+  assert.match(source, /state\.nativeWhisperAvailable\?button\('transcribe-native'/);
+  assert.match(source, /speech\?\.engines\?\.whisperNative\?\.available/);
+  assert.match(source, /transcribe-recordings/);
+  assert.match(source, /原生 CLI 為選用設定；目前可用本機 Web Whisper/);
+});
+
 test('native whisper adapter reports unavailable until CLI and model exist', () => {
   const adapter = createWhisperNativeAdapter({ cliPath: '/missing/whisper-cli', modelPath: '/missing/model.bin' });
   assert.deepEqual(adapter.capabilities(), { available: false, offline: false, reason: 'engine_or_model_missing' });
