@@ -3,6 +3,11 @@ project(flowmeet_live_whisper LANGUAGES CXX)
 
 include(FetchContent)
 
+option(FLOWMEET_ENABLE_RESOURCE_METRICS
+  "Instrument the pinned Metal backend for benchmark-only GPU command-buffer timing"
+  OFF
+)
+
 # Pin the actual release commit so the small C API surface below is reproducible.
 FetchContent_Declare(whisper_cpp
   GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
@@ -22,6 +27,27 @@ set(WHISPER_COREML OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(whisper_cpp)
+
+if(FLOWMEET_ENABLE_RESOURCE_METRICS)
+  if(NOT APPLE OR NOT TARGET ggml-metal)
+    message(FATAL_ERROR "FLOWMEET_ENABLE_RESOURCE_METRICS requires the Apple Metal backend")
+  endif()
+
+  set(FLOWMEET_METAL_METRICS_SOURCE "${whisper_cpp_SOURCE_DIR}/ggml/src/ggml-metal/ggml-metal.m")
+  file(READ "${FLOWMEET_METAL_METRICS_SOURCE}" FLOWMEET_METAL_SOURCE_TEXT)
+  string(FIND "${FLOWMEET_METAL_SOURCE_TEXT}" "FLOWMEET_METAL_GPU_COMMAND_BUFFER_NS" FLOWMEET_METAL_PATCHED)
+  if(FLOWMEET_METAL_PATCHED EQUAL -1)
+    execute_process(
+      COMMAND git apply "${CMAKE_CURRENT_LIST_DIR}/patches/whisper-metal-gpu-time.patch"
+      WORKING_DIRECTORY "${whisper_cpp_SOURCE_DIR}"
+      RESULT_VARIABLE FLOWMEET_METAL_PATCH_RESULT
+      ERROR_VARIABLE FLOWMEET_METAL_PATCH_ERROR
+    )
+    if(NOT FLOWMEET_METAL_PATCH_RESULT EQUAL 0)
+      message(FATAL_ERROR "Could not apply benchmark-only Metal timing patch: ${FLOWMEET_METAL_PATCH_ERROR}")
+    endif()
+  endif()
+endif()
 
 add_executable(flowmeet-whisper-live main.cpp)
 target_compile_features(flowmeet-whisper-live PRIVATE cxx_std_17)
