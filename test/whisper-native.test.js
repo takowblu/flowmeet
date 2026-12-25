@@ -33,7 +33,7 @@ test('native whisper adapter invokes CLI with an argument array and parses timed
     const cli = path.join(dir, 'whisper-cli');
     const model = path.join(dir, 'model.bin');
     fs.writeFileSync(model, 'fixture');
-    fs.writeFileSync(cli, '#!/bin/sh\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-of" ]; then out="$2"; shift 2; else shift; fi\ndone\nprintf \'{"transcription":[{"timestamps":{"from":"00:00:01.200","to":"00:00:02.300"},"text":" 測試文字 "}]}\' > "$out.json"\n');
+    fs.writeFileSync(cli, '#!/bin/sh\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-of" ]; then out="$2"; shift 2; else shift; fi\ndone\nprintf \'{"transcription":[{"timestamps":{"from":"00:00:01,200","to":"00:00:02,300"},"text":" 測試文字 "}]}\' > "$out.json"\n');
     fs.chmodSync(cli, 0o755);
     const input = path.join(dir, 'meeting audio.wav');
     fs.writeFileSync(input, 'audio');
