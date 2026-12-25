@@ -5,6 +5,7 @@ const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
+const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
@@ -319,6 +320,7 @@ async function handle(req, res) {
   const method = req.method || 'GET';
   const p = url.pathname;
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
+  if (method === 'GET' && p === '/api/speech/capabilities') return success(res, { speech: macSpeechCapabilities() });
 
   if (method === 'POST' && p === '/api/projects') {
     const body = await readJSON(req);
