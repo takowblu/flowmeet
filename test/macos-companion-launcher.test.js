@@ -96,6 +96,9 @@ test('companion token gates host, origin, and API access', async () => {
     assert.equal((await fetch(`${url.origin}/api/bootstrap`, {
       headers: { authorization: `Bearer ${token}`, origin: 'http://example.invalid' },
     })).status, 403);
+    assert.equal((await fetch(`${url.origin}/__local/bootstrap?token=${'b'.repeat(64)}`, {
+      redirect: 'manual',
+    })).status, 403);
 
     const bootstrap = await fetch(`${url.origin}/__local/bootstrap?token=${token}`, { redirect: 'manual' });
     assert.equal(bootstrap.status, 303);
