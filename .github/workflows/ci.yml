@@ -72,3 +72,20 @@ jobs:
           name: live-whisper-${{ matrix.runner }}-${{ github.sha }}
           path: build/speech-benchmark/live-whisper.json
           if-no-files-found: ignore
+
+  macos-companion-package:
+    name: macOS companion package (${{ matrix.runner }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build development-only app bundle
+        run: scripts/package-macos-companion.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flowmeet-companion-${{ matrix.runner }}-${{ github.sha }}
+          path: build/macos-companion/Flowmeet.app

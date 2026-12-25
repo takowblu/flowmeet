@@ -1,0 +1,77 @@
+#!/bin/bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+NODE_VERSION="24.24.0"
+BUILD_DIR="${FLOWMEET_COMPANION_BUILD_DIR:-$ROOT_DIR/build/macos-companion}"
+APP_PATH="${FLOWMEET_COMPANION_APP_PATH:-$BUILD_DIR/Flowmeet.app}"
+# SHA-256 values come from the signed Node.js v24.24.0 release checksums.
+# https://nodejs.org/en/download/archive/v24.24.0
+
+case "$(uname -m)" in
+  x86_64)
+    NODE_ARCH="x64"
+    NODE_SHA256="584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
+    ;;
+  arm64)
+    NODE_ARCH="arm64"
+    NODE_SHA256="a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+    ;;
+  *)
+    echo "Unsupported macOS architecture: $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+if [[ -e "$APP_PATH" ]]; then
+  echo "Refusing to replace existing app bundle: $APP_PATH" >&2
+  exit 1
+fi
+if ! command -v swiftc >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  echo "swiftc and curl are required to package the macOS companion." >&2
+  exit 1
+fi
+
+mkdir -p "$BUILD_DIR"
+mkdir -p "$(dirname "$APP_PATH")"
+WORK_DIR="$(mktemp -d "$BUILD_DIR/.package.XXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+ARCHIVE="node-v$NODE_VERSION-darwin-$NODE_ARCH.tar.gz"
+curl --fail --location --retry 3 "https://nodejs.org/dist/v$NODE_VERSION/$ARCHIVE" --output "$WORK_DIR/$ARCHIVE"
+printf '%s  %s\n' "$NODE_SHA256" "$WORK_DIR/$ARCHIVE" | shasum -a 256 -c -
+
+mkdir -p "$WORK_DIR/Flowmeet.app/Contents/MacOS" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/app"
+tar -xzf "$WORK_DIR/$ARCHIVE" -C "$WORK_DIR"
+cp "$WORK_DIR/node-v$NODE_VERSION-darwin-$NODE_ARCH/bin/node" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime/node"
+cp "$WORK_DIR/node-v$NODE_VERSION-darwin-$NODE_ARCH/LICENSE" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Node-LICENSE.txt"
+mkdir -p "$WORK_DIR/Flowmeet.app/Contents/Resources/app/lib" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/app/public"
+cp "$ROOT_DIR/server.js" "$ROOT_DIR/db.js" "$WORK_DIR/Flowmeet.app/Contents/Resources/app/"
+cp -R "$ROOT_DIR/lib/." "$WORK_DIR/Flowmeet.app/Contents/Resources/app/lib/"
+rsync -a --exclude='AGENT_EXPORT_PROMPT.txt' "$ROOT_DIR/public/" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/app/public/"
+cp "$ROOT_DIR/macos/FlowmeetApp/Info.plist" "$WORK_DIR/Flowmeet.app/Contents/Info.plist"
+swiftc -O -framework AppKit -o "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet" \
+  "$ROOT_DIR/macos/FlowmeetApp/main.swift"
+
+NODE_BUNDLE="$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime/node"
+test "$("$NODE_BUNDLE" --version)" = "v$NODE_VERSION"
+NODE_BUNDLE_SHA256="$(shasum -a 256 "$NODE_BUNDLE" | awk '{print $1}')"
+cat > "$WORK_DIR/Flowmeet.app/Contents/Resources/runtime-manifest.json" <<MANIFEST
+{
+  "nodeVersion": "$NODE_VERSION",
+  "architecture": "$NODE_ARCH",
+  "archiveSha256": "$NODE_SHA256",
+  "binarySha256": "$NODE_BUNDLE_SHA256"
+}
+MANIFEST
+
+codesign --force --deep --sign - "$WORK_DIR/Flowmeet.app"
+codesign --verify --deep --strict "$WORK_DIR/Flowmeet.app"
+mv "$WORK_DIR/Flowmeet.app" "$APP_PATH"
+echo "Created development-only app bundle: $APP_PATH"
+echo "Ad-hoc signed. This is not a Developer ID signature and is not notarized."
