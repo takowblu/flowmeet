@@ -41,6 +41,9 @@ test('native whisper adapter invokes CLI with an argument array and parses timed
     assert.deepEqual(adapter.capabilities(), { available: true, offline: true, reason: null });
     const result = await adapter.transcribeFile(input, { language: 'zh' });
     assert.deepEqual(result, { backend: 'default', segments: [{ timestampMs: 1200, endMs: 2300, text: '測試文字' }] });
+    fs.writeFileSync(cli, fs.readFileSync(cli, 'utf8').replace('00:00:01,200', '00:00:01.200').replace('00:00:02,300', '00:00:02.300'));
+    const dotResult = await adapter.transcribeFile(input, { language: 'zh' });
+    assert.deepEqual(dotResult, result);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
