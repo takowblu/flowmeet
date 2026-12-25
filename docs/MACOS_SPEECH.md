@@ -12,7 +12,11 @@ Build or install whisper.cpp separately for the host architecture. `FLOWMEET_WHI
 
 One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
 
-A paired Intel/arm64 live-helper run on GitHub-hosted macOS 15 VMs found lower median CPU wall time than Metal on both runners for this small CC0 read-speech sample. On the M1 VM, CPU/Metal median corpus wall times were 21.21/70.92 seconds; Metal GPU command-buffer time was 17.96 seconds, or 33.4% of helper inference wall time. On the Intel VM, CPU/Metal median corpus wall times were 34.65/106.15 seconds; Metal GPU command-buffer time was 19.36 seconds, or 20.1% of helper inference wall time. See the [paired hosted-VM benchmark report](speech-benchmark-paired-hosted-vms-2026-12-25.md) and [PR #40 Actions artifacts](https://github.com/takowblu/flowmeet/actions/runs/51758575472). These are virtual-runner results, not physical Mac or representative meeting results.
+The current persistent helper has also been benchmarked on a physical Intel MacBookPro14,3. On 12 CC0 zh-TW read-speech clips, five CPU and five Metal repetitions each completed 60/60 clips with resource data. CPU median CER was 41.98%, corpus wall time 26.72 s and helper CPU time 100.33 s. Metal median CER was also 41.98%, corpus wall time 58.14 s, helper CPU time 120.78 s, and GPU command-buffer time 14.20 s. See the [physical Intel report](speech-benchmark-intel-physical-2026-12-25.md). This is one physical Intel device and a short, single-language corpus; it does not establish meeting quality or Apple Silicon behavior.
+
+The paired Intel/arm64 run on GitHub-hosted macOS 15 VMs is a separate, earlier benchmark. On its virtual M1 runner, CPU/Metal median corpus wall times were 21.21/70.92 seconds; Metal GPU command-buffer time was 17.96 seconds. On the Intel VM, CPU/Metal wall times were 34.65/106.15 seconds and Metal GPU command-buffer time was 19.36 seconds. See the [paired hosted-VM report](speech-benchmark-paired-hosted-vms-2026-12-25.md) and [PR #40 Actions artifacts](https://github.com/takowblu/flowmeet/actions/runs/51758575472). These VM results do not substitute for physical Mac measurements.
+
+PR #53 added the native helper and first-run, opt-in model installation to the architecture-specific companion package. Intel and arm64 hosted package smoke jobs passed, and the Intel hosted benchmark artifact was inspected. The Apple Silicon hosted benchmark job passed, but its artifact metrics have not been retrieved. Neither hosted result establishes physical M-series performance. There is currently no authorized bilingual meeting corpus, so these short-read results cannot establish bilingual meeting quality or prompt benefit.
 
 The updated benchmark records helper-process CPU user/system time and CPU capacity share, plus completed Metal command-buffer GPU time and its share of inference wall time when Metal timestamps are available. These are resource-use proxies; the GPU ratio describes this helper's Metal command buffers, not whole-device utilization. No watt-hour or battery-discharge reading is required or inferred.
 
@@ -36,7 +40,52 @@ The local API only accepts IDs for recordings owned by the requested meeting. It
 npm run build:live-whisper
 ```
 
-The build does not download or include model weights. It produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected or establish runtime performance. Compare measured process CPU time and utilization, plus GPU command-buffer time and an available helper utilization proxy; do not infer power use from these metrics.
+The build produces `build/live-whisper/flowmeet-whisper-live`; the helper expects an existing local model path when launched. The companion package includes the helper but not model weights. On first launch, the user can opt in to downloading the pinned model; see [companion model setup](#companion-packaging-modes). Apple Silicon and Intel builds use the host architecture and whisper.cpp's host defaults. A successful compile does not establish that Metal was selected or establish runtime performance. Compare measured process CPU time and utilization, plus GPU command-buffer time and its helper busy-time proxy; do not infer power use from these metrics.
+
+## Physical Apple Silicon benchmark run
+
+Use this procedure when an M-series Mac is available. It runs the same checked-in, CC0 zh-TW read-speech corpus and pinned helper/model used for the current physical Intel report. It measures a hardware/runtime baseline only; without authorized bilingual meeting recordings and reviewed references, it cannot validate meeting accuracy or glossary-prompt benefit.
+
+Record the exact Mac model/chip and memory, macOS product version and build, date, and whether the process is native arm64. Before building, capture:
+
+```sh
+sw_vers
+uname -m
+sysctl -n sysctl.proc_translated 2>/dev/null || true
+system_profiler SPHardwareDataType SPDisplaysDataType
+```
+
+`uname -m` must report `arm64`; if `sysctl.proc_translated` reports `1`, restart the shell or app as native Apple Silicon before running the benchmark. Use the current `develop` revision, Xcode Command Line Tools, CMake 3.20 or newer, and Node.js 22.5 or newer. Build the host-native helper and PCM decoder:
+
+```sh
+npm run build:live-whisper
+mkdir -p build/speech-benchmark
+clang++ -std=c++17 -O2 \
+  -I build/live-whisper/_deps/whisper_cpp-src/examples \
+  scripts/pcm-to-f32.cpp -o build/speech-benchmark/pcm-to-f32
+```
+
+Use the model installed by the companion's first-run flow, whose SHA-256 must be `422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898`. If it is not installed, launch the companion and accept the first-run model download. Verify the model before the benchmark:
+
+```sh
+shasum -a 256 "$HOME/Library/Application Support/Flowmeet/models/ggml-base-q5_1.bin"
+```
+
+Then run five alternating CPU/Metal corpus repetitions with no prompt:
+
+```sh
+node scripts/run-live-whisper-benchmark.js \
+  --manifest docs/common-voice-zh-tw-19-sample.json \
+  --audio-dir test/fixtures/speech-benchmark \
+  --helper build/live-whisper/flowmeet-whisper-live \
+  --model "$HOME/Library/Application Support/Flowmeet/models/ggml-base-q5_1.bin" \
+  --pcm-decoder build/speech-benchmark/pcm-to-f32 \
+  --whisper-revision a8d002cfd879315632a579e73f0148d06959de36 \
+  --output build/speech-benchmark/m-series-live-whisper.json \
+  --repetitions 5 --language zh
+```
+
+Before treating the run as complete, inspect the JSON rather than relying only on the process exit code: CPU and Metal must each have 60/60 successful clips and five complete repetitions; both must have five resource-complete repetitions; Metal must have zero `successfulButUnconfirmed` rows, all Metal rows must report `metalRuntimeConfirmed: true`, and GPU telemetry must be available. Preserve the JSON and an adjacent Markdown note containing the exact device/chip, memory, macOS product version/build, date, and any deviations from the procedure; the JSON itself does not record every hardware identifier or the macOS build number. Report CER and exact-match rate as this corpus's recognition results, plus wall time/RTF, CPU user/system/total time and CPU utilization proxies, and Metal command-buffer time/helper busy-time proxy. If GPU telemetry is absent, mark it unavailable and rerun or investigate; do not infer GPU utilization. Do not collect battery, power, or watt-hour data, and do not convert resource metrics into energy claims.
 
 ## Companion packaging modes
 
@@ -60,8 +109,8 @@ FLOWMEET_WHISPER_MODEL=/absolute/path/to/ggml-model.bin \
 node server.js
 ```
 
-The provider rebases meeting offsets to a zero-based helper session timeline, then adds the base offset back to final segment timestamps. App wiring, mocked protocol/session tests, loopback auth tests, cancellation, timeout, backpressure, and recording-path regressions pass. A real-model recognition session has not been run on hardware; accuracy, Metal selection, CPU/GPU runtime measurements, and physical Apple Silicon results remain pending.
+The provider rebases meeting offsets to a zero-based helper session timeline, then adds the base offset back to final segment timestamps. App wiring, mocked protocol/session tests, loopback auth tests, cancellation, timeout, backpressure, and recording-path regressions pass. The persistent helper has been run with a real model on one physical Intel Mac and on hosted Intel/arm64 VMs. Physical Apple Silicon runtime and performance have not yet been measured. The available audio is short, single-language read speech; representative bilingual meeting quality and prompt efficacy remain unverified.
 
 ## Validation
 
-Compare native and browser transcription with the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time and CPU utilization. When Metal is enabled, also report helper GPU command-buffer time and its share of helper wall time; this is a proxy for helper GPU use, not whole-device GPU utilization. A host platform probe is not evidence of engine availability or transcription quality. Apple Silicon results require physical Apple Silicon hardware; hosted arm64 VM results do not prove user-device performance. Do not collect battery, power, or watt-hour metrics, and do not convert CPU/GPU resource proxies into energy claims. Issue #21 remains open for representative meeting audio, physical M-series behavior, and failure cases.
+Compare native and browser transcription with the same authorized, de-identified audio. Report hardware, macOS build, locale, model version, character error rate, held-out terminology precision/recall/F1, real-time factor, process CPU time and CPU utilization. When Metal is enabled, also report helper GPU command-buffer time and its share of helper wall time; this is a proxy for helper GPU use, not whole-device GPU utilization. A host platform probe is not evidence of engine availability or transcription quality. Apple Silicon results require physical Apple Silicon hardware; hosted arm64 VM results do not prove user-device performance. Do not collect battery, power, or watt-hour metrics, and do not convert CPU/GPU resource proxies into energy claims. Issue #21 remains open for authorized representative meeting audio, physical M-series behavior, and failure cases.
