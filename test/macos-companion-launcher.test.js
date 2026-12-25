@@ -49,7 +49,7 @@ test('server reports its assigned loopback port when PORT=0', async () => {
   }
 });
 
-test('companion token gates host, origin, and API access', async () => {
+test('companion bootstrap exchanges a one-time launch token for a local session', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-companion-auth-'));
   const token = 'a'.repeat(64);
   const child = spawn(process.execPath, ['server.js'], {
@@ -96,28 +96,55 @@ test('companion token gates host, origin, and API access', async () => {
     assert.equal((await fetch(`${url.origin}/api/bootstrap`, {
       headers: { authorization: `Bearer ${token}`, origin: 'http://example.invalid' },
     })).status, 403);
-    assert.equal((await fetch(`${url.origin}/__local/bootstrap?token=${'b'.repeat(64)}`, {
+    const legacyQueryBootstrap = await fetch(`${url.origin}/__local/bootstrap?token=${'b'.repeat(64)}`, {
       redirect: 'manual',
-    })).status, 403);
+    });
+    assert.equal(legacyQueryBootstrap.status, 200);
+    assert.equal(legacyQueryBootstrap.headers.get('location'), null);
+    assert.equal(legacyQueryBootstrap.headers.get('set-cookie'), null);
 
-    const bootstrap = await fetch(`${url.origin}/__local/bootstrap?token=${token}`, { redirect: 'manual' });
-    assert.equal(bootstrap.status, 303);
-    assert.equal(bootstrap.headers.get('location'), '/');
-    const cookie = bootstrap.headers.get('set-cookie');
-    assert.match(cookie, /HttpOnly/i);
-    assert.match(cookie, /SameSite=Strict/i);
-    const sessionCookie = cookie.split(';', 1)[0];
+    const bootstrap = await fetch(`${url.origin}/__local/bootstrap`);
+    assert.equal(bootstrap.status, 200);
+    assert.match(bootstrap.headers.get('cache-control'), /no-store/i);
+    const bootstrapHTML = await bootstrap.text();
+    assert.doesNotMatch(bootstrapHTML, new RegExp(token));
+    assert.match(bootstrapHTML, /location\.hash/);
+    assert.match(bootstrapHTML, /history\.replaceState/);
+
+    const invalidExchange = await fetch(`${url.origin}/__local/session`, {
+      method: 'POST',
+      headers: { origin: url.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'b'.repeat(64) }),
+    });
+    assert.equal(invalidExchange.status, 403);
+    const exchange = await fetch(`${url.origin}/__local/session`, {
+      method: 'POST',
+      headers: { origin: url.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    assert.equal(exchange.status, 200);
+    const { sessionToken } = await exchange.json();
+    assert.match(sessionToken, /^[a-f0-9]{64}$/);
+    assert.notEqual(sessionToken, token);
+    assert.equal(exchange.headers.get('set-cookie'), null);
+
+    const replay = await fetch(`${url.origin}/__local/session`, {
+      method: 'POST',
+      headers: { origin: url.origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    assert.equal(replay.status, 403);
     assert.equal((await fetch(`${url.origin}/api/bootstrap`, {
-      headers: { cookie: sessionCookie },
+      headers: { authorization: `Bearer ${sessionToken}` },
     })).status, 200);
     assert.equal((await fetch(`${url.origin}/api/projects`, {
       method: 'POST',
-      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${sessionToken}`, 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'blocked cross-origin write' }),
     })).status, 403);
     assert.equal((await fetch(`${url.origin}/api/projects`, {
       method: 'POST',
-      headers: { cookie: sessionCookie, origin: url.origin, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${sessionToken}`, origin: url.origin, 'content-type': 'application/json' },
       body: JSON.stringify({ name: 'same-origin companion write' }),
     })).status, 201);
   } finally {

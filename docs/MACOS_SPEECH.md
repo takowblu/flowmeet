@@ -23,7 +23,7 @@ Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper do
 - Detect OS, architecture, authorization and locale/model availability at runtime.
 - Never label recognition as offline unless the selected engine confirms it.
 - Do not silently send audio to a network service when offline recognition is unavailable.
-- Keep any helper on loopback, validate Host and Origin, require a per-install token, cap request size and support cancellation.
+- Keep any helper on loopback, validate Host and Origin, require a fresh one-time launch token exchanged for a per-launch browser session, cap request size and support cancellation.
 - Preserve recording chunks and exports if transcription fails.
 
 The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Live capture continues to use the existing browser path.

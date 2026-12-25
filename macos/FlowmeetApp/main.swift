@@ -36,7 +36,7 @@ final class LocalServiceSupervisor {
             try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dataDirectory.path)
-            localToken = try loadOrCreateToken(in: dataDirectory)
+            localToken = try createLaunchToken()
             let child = Process()
             let pipe = Pipe()
             child.executableURL = node
@@ -120,7 +120,7 @@ final class LocalServiceSupervisor {
                 if (response as? HTTPURLResponse)?.statusCode == 200 {
                     var bootstrap = URLComponents(url: url, resolvingAgainstBaseURL: false)
                     bootstrap?.path = "/__local/bootstrap"
-                    bootstrap?.queryItems = [URLQueryItem(name: "token", value: self.localToken)]
+                    bootstrap?.fragment = self.localToken
                     guard let bootstrapURL = bootstrap?.url else {
                         onFailure("The local service bootstrap URL could not be created.")
                         return
@@ -137,23 +137,13 @@ final class LocalServiceSupervisor {
         }.resume()
     }
 
-    private func loadOrCreateToken(in dataDirectory: URL) throws -> String {
-        let tokenFile = dataDirectory.appendingPathComponent("companion-token")
-        if let existing = try? String(contentsOf: tokenFile, encoding: .utf8),
-           existing.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
-            return existing
-        }
-
+    private func createLaunchToken() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             throw NSError(domain: "FlowmeetCompanion", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Secure token generation failed."])
         }
-        let token = bytes.map { String(format: "%02x", $0) }.joined()
-        try Data(token.utf8).write(to: tokenFile, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tokenFile.path)
-        return token
+        return bytes.map { String(format: "%02x", $0) }.joined()
     }
 }
 

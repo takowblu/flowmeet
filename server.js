@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
@@ -21,6 +21,8 @@ const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
 const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
+let companionBootstrapUsed = false;
+let companionSessionToken = '';
 
 class HttpError extends Error {
   constructor(status, message, code = 'request_error') { super(message); this.status = status; this.code = code; }
@@ -32,14 +34,40 @@ const optionalText = (value, max = 160) => trim(value, max) || null;
 const parseJSON = (value, fallback = []) => { try { return JSON.parse(value); } catch { return fallback; } };
 const boolString = (value) => value;
 
-function secretMatches(candidate) {
-  if (typeof candidate !== 'string') return false;
+function secretMatches(candidate, expected) {
+  if (typeof candidate !== 'string' || !expected) return false;
   const actual = Buffer.from(candidate);
-  const expected = Buffer.from(COMPANION_LOCAL_TOKEN);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
+  const secret = Buffer.from(expected);
+  return actual.length === secret.length && timingSafeEqual(actual, secret);
 }
 
-function companionRequestBlocked(req, res, url) {
+function companionBootstrapPage(res) {
+  const page = `<!doctype html><meta charset="utf-8"><title>Opening Flowmeet</title><p>Opening Flowmeet…</p><script>
+    (async () => {
+      const token = location.hash.slice(1);
+      history.replaceState(null, '', location.pathname);
+      if (!/^[a-f0-9]{64}$/.test(token)) { document.body.textContent = 'Flowmeet launch token is missing.'; return; }
+      try {
+        const response = await fetch('/__local/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+        if (!response.ok) throw new Error('session exchange failed');
+        const session = await response.json();
+        sessionStorage.setItem('flowmeet.localSessionToken', session.sessionToken);
+        location.replace('/');
+      } catch { document.body.textContent = 'Could not open the local Flowmeet session. Please relaunch Flowmeet.'; }
+    })();
+  </script>`;
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': Buffer.byteLength(page),
+    'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(page);
+}
+
+async function companionRequestBlocked(req, res, url) {
   if (!COMPANION_LOCAL_TOKEN) return false;
   const address = server.address();
   const expectedHost = address && typeof address === 'object' ? `127.0.0.1:${address.port}` : '';
@@ -56,26 +84,39 @@ function companionRequestBlocked(req, res, url) {
   }
 
   if ((req.method || 'GET') === 'GET' && url.pathname === '/__local/bootstrap') {
-    if (!secretMatches(url.searchParams.get('token'))) {
+    companionBootstrapPage(res);
+    return true;
+  }
+  if ((req.method || 'GET') === 'POST' && url.pathname === '/__local/session') {
+    if (origin !== expectedOrigin || companionBootstrapUsed) {
+      send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid or already used.' } });
+      return true;
+    }
+    let body;
+    try { body = await readJSON(req, 4096); }
+    catch (error) {
+      if (error instanceof HttpError) send(res, error.status, { error: { code: error.code, message: error.message } });
+      else send(res, 400, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
+      return true;
+    }
+    if (!secretMatches(body.token, COMPANION_LOCAL_TOKEN)) {
       send(res, 403, { error: { code: 'invalid_local_token', message: 'The companion bootstrap token is invalid.' } });
       return true;
     }
-    res.writeHead(303, {
-      location: '/',
-      'set-cookie': `flowmeet-companion=${COMPANION_LOCAL_TOKEN}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000`,
-      'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
-      'x-content-type-options': 'nosniff',
-    });
-    res.end();
+    companionBootstrapUsed = true;
+    companionSessionToken = randomBytes(32).toString('hex');
+    send(res, 200, { sessionToken: companionSessionToken });
     return true;
   }
 
+  // Static app assets are public code; only data and audio API routes need a session.
+  if (!url.pathname.startsWith('/api/')) return false;
+
   const authorization = req.headers.authorization || '';
   const bearer = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
-  const cookie = (req.headers.cookie || '').split(';').map(value => value.trim())
-    .find(value => value.startsWith('flowmeet-companion='))?.slice('flowmeet-companion='.length) || '';
-  if (!secretMatches(bearer) && !secretMatches(cookie)) {
+  const healthCheck = (req.method || 'GET') === 'GET' && url.pathname === '/api/bootstrap';
+  if (!secretMatches(bearer, companionSessionToken)
+      && !(healthCheck && secretMatches(bearer, COMPANION_LOCAL_TOKEN))) {
     send(res, 401, { error: { code: 'local_auth_required', message: 'A Flowmeet companion session is required.' } });
     return true;
   }
@@ -409,7 +450,7 @@ function staticFile(req, res, pathname) {
 
 async function handle(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  if (companionRequestBlocked(req, res, url)) return;
+  if (await companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
