@@ -88,7 +88,7 @@ process.stdin.on('data', chunk => {
     if (type === 3) {
       event(130, { timestampMs: 0, endMs: 1000, text: '測試' });
       event(131, {});
-      if (process.argv[3] === 'metal') process.stderr.write('ggml_metal_init: picking default device: Apple M1\\n');
+      if (process.argv[3] === 'metal') process.stderr.write('ggml_metal_init: picking default device: Apple M1\\n' + 'diagnostic line\\n'.repeat(1000));
     }
   }
 });
@@ -108,7 +108,7 @@ process.stdin.on('data', chunk => {
   assert.equal(result.exactMatch, true);
   assert.ok(result.processStartToReadyMs >= 0);
   assert.ok(result.readyToCompleteMs >= 0);
-  assert.match(result.metalLogLines[0], /picking default device/);
+  assert.match(result.metalDevicePickedLine, /picking default device/);
   assert.equal(result.metalRuntimeConfirmed, true);
 });
 

@@ -84,6 +84,8 @@ function createFrameReader(child) {
   let frames = [];
   const waiters = [];
   let stderr = '';
+  let stderrLineRemainder = '';
+  let metalDevicePickedLine = null;
 
   child.stdout.on('data', chunk => {
     try {
@@ -109,7 +111,12 @@ function createFrameReader(child) {
     }
   });
   child.stderr.on('data', chunk => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-12000);
+    const text = chunk.toString('utf8');
+    const lines = (stderrLineRemainder + text).split(/\r?\n/);
+    stderrLineRemainder = lines.pop() || '';
+    const picked = lines.find(line => /ggml_metal_init: picking default device:/i.test(line));
+    if (picked) metalDevicePickedLine = picked.trim();
+    stderr = (stderr + text).slice(-12000);
   });
   child.stdin.on('error', error => {
     streamError = error;
@@ -126,6 +133,9 @@ function createFrameReader(child) {
     }
   });
   child.on('close', () => {
+    if (!metalDevicePickedLine && /ggml_metal_init: picking default device:/i.test(stderrLineRemainder)) {
+      metalDevicePickedLine = stderrLineRemainder.trim();
+    }
     closed = true;
     for (const waiter of waiters.splice(0)) {
       clearTimeout(waiter.timer);
@@ -135,6 +145,7 @@ function createFrameReader(child) {
 
   return {
     get stderr() { return stderr; },
+    get metalDevicePickedLine() { return metalDevicePickedLine; },
     waitFor(predicate, timeoutMs = 120000) {
       if (streamError) return Promise.reject(streamError);
       const frameIndex = frames.findIndex(predicate);
@@ -202,14 +213,14 @@ async function runClip({ helper, model, backend, fixture }) {
     const metalLogLines = backend === 'metal'
       ? reader.stderr.split(/\r?\n/).filter(line => /metal/i.test(line)).slice(-20)
       : [];
-    const metalRuntimeConfirmed = backend === 'cpu'
-      || metalLogLines.some(line => /picking default device:/i.test(line));
+    const metalRuntimeConfirmed = backend === 'cpu' || Boolean(reader.metalDevicePickedLine);
     const text = finalEvents.map(event => event.text || '').join(' ').trim();
     return {
       success: true,
       backendRequested: backend,
       readyBackendRequestEcho: ready.backendRequested || null,
       metalLogLines,
+      metalDevicePickedLine: reader.metalDevicePickedLine,
       metalRuntimeConfirmed,
       text,
       cer: characterErrorRate(fixture.reference, text),
