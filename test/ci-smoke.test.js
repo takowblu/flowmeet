@@ -59,7 +59,10 @@ test('serves the app shell', async () => {
   const response = await fetch(baseUrl);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type') || '', /text\/html/);
-  assert.match(await response.text(), /會流/);
+  const html = await response.text();
+  assert.match(html, /會流/);
+  assert.match(html, /transcription-rerun-window\.js/);
+  assert.ok(html.indexOf('transcription-rerun-window.js') < html.indexOf('app.js'));
 });
 
 test('reports macOS speech capabilities without claiming an unavailable native bridge', async () => {
@@ -113,12 +116,32 @@ test('stores a transcript rerun as a review candidate without changing saved tra
 
   const response = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ recordingId, segments: [{ timestampMs: 1300, speaker: '未標記', text: '重新辨識候選文字' }] }),
+    body: JSON.stringify({ recordingId, sourceSegmentId: original.id, segments: [{ timestampMs: 1300, speaker: '未標記', text: '重新辨識候選文字' }] }),
   });
   assert.equal(response.status, 201);
   const { candidate } = await response.json();
   assert.equal(candidate.recordingId, recordingId);
+  assert.equal(candidate.sourceSegmentId, original.id);
   assert.equal(candidate.segments[0].text, '重新辨識候選文字');
+
+  const unrelatedRecordingId = 'candidate-unrelated-recording';
+  const unrelatedAudioResponse = await fetch(`${baseUrl}/api/meetings/meet_weekly/audio`, {
+    method: 'POST', headers: { 'content-type': 'audio/webm', 'x-recording-id': unrelatedRecordingId, 'x-recording-duration-ms': '4000' },
+    body: Buffer.from('different-audio'),
+  });
+  assert.equal(unrelatedAudioResponse.status, 201);
+  const unrelatedSegmentResponse = await fetch(`${baseUrl}/api/meetings/meet_weekly/segments`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ timestampMs: 2000, speaker: '未標記', text: '另一段錄音的逐字稿', transcriptionSource: 'local-whisper', recordingId: unrelatedRecordingId }),
+  });
+  assert.equal(unrelatedSegmentResponse.status, 201);
+  const { segment: unrelatedSegment } = await unrelatedSegmentResponse.json();
+  const invalidSource = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recordingId, sourceSegmentId: unrelatedSegment.id, segments: [{ timestampMs: 1300, text: '不可關聯的候選' }] }),
+  });
+  assert.equal(invalidSource.status, 400);
+  assert.equal((await invalidSource.json()).error.code, 'invalid_candidate_source');
 
   const adopt = () => fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates/${candidate.id}/adopt`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ segmentIndex: 0 }),
@@ -135,7 +158,7 @@ test('stores a transcript rerun as a review candidate without changing saved tra
 
   const details = await (await fetch(`${baseUrl}/api/meetings/meet_weekly`)).json();
   assert.equal(details.meeting.segments.find((item) => item.id === original.id).text, '目前保留的逐字稿');
-  assert.equal(details.meeting.transcriptionCandidates.at(-1).id, candidate.id);
+  assert.equal(details.meeting.transcriptionCandidates.find((item) => item.id === candidate.id).sourceSegmentId, original.id);
   assert.equal(details.meeting.transcriptionCandidates.at(-1).segments[0].adoptedSegmentId, adopted.id);
   assert.equal(details.meeting.segments.filter((item) => item.recordingId === recordingId && item.text === '重新辨識候選文字').length, 1);
   const unchangedAudio = await fetch(`${baseUrl}${details.meeting.recordings.find((item) => item.id === recordingId).url}`);
@@ -155,7 +178,9 @@ test('accepts candidates with more than 500 lines while bounding candidate paylo
     body: JSON.stringify({ recordingId, segments }),
   });
   assert.equal(response.status, 201);
-  assert.equal((await response.json()).candidate.segments.length, 501);
+  const { candidate } = await response.json();
+  assert.equal(candidate.segments.length, 501);
+  assert.equal(candidate.sourceSegmentId, null);
   const tooMany = await fetch(`${baseUrl}/api/meetings/meet_weekly/transcription-candidates`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ recordingId, segments: Array.from({ length: 10001 }, (_, index) => ({ timestampMs: index, text: '受限候選' })) }),
@@ -167,8 +192,11 @@ test('accepts candidates with more than 500 lines while bounding candidate paylo
 test('exposes per-line candidate adoption and labels adopted text without replacement', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   assert.match(app, /data-action="adopt-transcript-candidate"/);
+  assert.match(app, /data-action="rerun-transcript-segment"/);
+  assert.match(app, /sourceSegmentId:selectedSegment\?\.id/);
   assert.match(app, /候選文字・人工採用/);
   assert.match(app, /採用會新增一行並保留原片段/);
+  assert.match(app, /不代表模型信心判定/);
   assert.match(app, /transcriptionSource:'manual-candidate'/);
 });
 

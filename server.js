@@ -234,7 +234,7 @@ function meetingDetail(meetingId) {
 function mapTranscriptCandidate(row, adoptions = db.prepare('SELECT segment_index,transcript_segment_id FROM transcript_candidate_adoptions WHERE candidate_id=?').all(row.id)) {
   const segments = parseJSON(row.segments_json);
   for (const adoption of adoptions) if (segments[adoption.segment_index]) segments[adoption.segment_index].adoptedSegmentId = adoption.transcript_segment_id;
-  return { id: row.id, meetingId: row.meeting_id, recordingId: row.recording_id, segments, createdAt: row.created_at };
+  return { id: row.id, meetingId: row.meeting_id, recordingId: row.recording_id, sourceSegmentId: row.source_segment_id || null, segments, createdAt: row.created_at };
 }
 function mapTranscriptCandidates(rows) {
   if (!rows.length) return [];
@@ -481,6 +481,12 @@ async function handle(req, res) {
     const body = await readJSON(req, CANDIDATE_JSON_LIMIT), recordingId = requireText(body.recordingId, 'Recording id', 120);
     const recording = db.prepare('SELECT id,offset_ms,duration_ms FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
     if (!recording) fail(404, 'Source recording not found for this meeting.', 'recording_not_found');
+    let sourceSegmentId = null;
+    if (body.sourceSegmentId !== undefined && body.sourceSegmentId !== null) {
+      sourceSegmentId = requireText(body.sourceSegmentId, 'Source segment id', 120);
+      const sourceSegment = db.prepare('SELECT recording_id FROM transcript_segments WHERE id=? AND meeting_id=?').get(sourceSegmentId, meetingId);
+      if (!sourceSegment || sourceSegment.recording_id !== recordingId) fail(400, 'Selected source segment does not belong to this recording.', 'invalid_candidate_source');
+    }
     if (!Array.isArray(body.segments) || body.segments.length < 1 || body.segments.length > TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT) fail(400, `Candidate must contain between 1 and ${TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT} timed transcript segments.`, 'invalid_candidate');
     const segments = body.segments.map((item) => {
       const timestampMs = validTimestamp(item?.timestampMs);
@@ -489,7 +495,7 @@ async function handle(req, res) {
       return { timestampMs, speaker: optionalText(item?.speaker, 120) || '未標記', text: requireText(item?.text, 'Candidate transcript text', 20000) };
     });
     const candidateId = id(), createdAt = now();
-    db.prepare('INSERT INTO transcript_candidates (id,meeting_id,recording_id,segments_json,created_at) VALUES (?,?,?,?,?)').run(candidateId, meetingId, recordingId, JSON.stringify(segments), createdAt);
+    db.prepare('INSERT INTO transcript_candidates (id,meeting_id,recording_id,source_segment_id,segments_json,created_at) VALUES (?,?,?,?,?,?)').run(candidateId, meetingId, recordingId, sourceSegmentId, JSON.stringify(segments), createdAt);
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
     return success(res, { candidate: mapTranscriptCandidate(db.prepare('SELECT * FROM transcript_candidates WHERE id=?').get(candidateId)) }, 201);
   }
