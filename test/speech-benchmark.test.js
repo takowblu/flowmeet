@@ -9,6 +9,16 @@ const {
   summarizeRuns,
   scoreHeldOutTerminology,
 } = require('../scripts/speech-benchmark.js');
+const { runnerMetadata } = require('../scripts/run-live-whisper-benchmark.js');
+
+test('runner provenance labels GitHub Actions and leaves local environment class uninferred', () => {
+  assert.equal(runnerMetadata({
+    GITHUB_ACTIONS: 'true', RUNNER_NAME: 'GitHub Actions 2', RUNNER_OS: 'macOS', ImageOS: 'macos15', ImageVersion: '20261225.1',
+  }).environment, 'GitHub-hosted runner VM; not a user-owned physical Mac.');
+  assert.equal(runnerMetadata({}).environment, 'Environment class not inferred; confirm independently.');
+  assert.equal(runnerMetadata({ GITHUB_ACTIONS: 'false', RUNNER_NAME: 'local-machine' }).environment,
+    'Environment class not inferred; confirm independently.');
+});
 
 test('manifest validates audio metadata and content hashes', () => {
   const audio = Buffer.from('authorized fixture');
