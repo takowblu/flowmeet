@@ -7,7 +7,13 @@ const { randomUUID, randomBytes, timingSafeEqual } = require('node:crypto');
 const { db, dataDir, now } = require('./db');
 const { macSpeechCapabilities } = require('./lib/macos-speech-capabilities');
 const { createWhisperNativeAdapter } = require('./lib/whisper-native');
+const { createLiveWhisperSessionManager } = require('./lib/live-whisper-session-manager');
+const { createLiveEventSubscriber } = require('./lib/live-whisper-event-stream');
+const { buildLivePrompt } = require('./lib/live-whisper-prompt');
+const { isLoopbackHost, sameOriginRequest, hasSessionToken } = require('./lib/live-whisper-security');
 const whisperNative = createWhisperNativeAdapter();
+const liveWhisper = createLiveWhisperSessionManager();
+const liveSessionToken = randomBytes(32).toString('hex');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
@@ -21,6 +27,7 @@ const CANDIDATE_JSON_LIMIT = 10 * 1024 * 1024;
 const TRANSCRIPT_CANDIDATE_SEGMENT_LIMIT = 10_000;
 const AUDIO_LIMIT = 100 * 1024 * 1024;
 const AUDIO_CHUNK_LIMIT = 8 * 1024 * 1024;
+const LIVE_EVENT_QUEUE_LIMIT = 512 * 1024;
 let companionBootstrapUsed = false;
 let companionBootstrapExchangePending = false;
 let companionSessionToken = '';
@@ -68,10 +75,14 @@ function companionBootstrapPage(res) {
   res.end(page);
 }
 
+function boundPort() {
+  const address = server.address();
+  return address && typeof address === 'object' ? address.port : PORT;
+}
+
 async function companionRequestBlocked(req, res, url) {
   if (!COMPANION_LOCAL_TOKEN) return false;
-  const address = server.address();
-  const expectedHost = address && typeof address === 'object' ? `127.0.0.1:${address.port}` : '';
+  const expectedHost = `127.0.0.1:${boundPort()}`;
   const expectedOrigin = `http://${expectedHost}`;
   if (!expectedHost || req.headers.host !== expectedHost) {
     send(res, 403, { error: { code: 'invalid_local_host', message: 'The local service only accepts its bound loopback host.' } });
@@ -142,6 +153,17 @@ function send(res, status, payload, headers = {}) {
 }
 function success(res, payload, status = 200) { send(res, status, payload); }
 
+function requireLiveHost(req) {
+  if (!isLoopbackHost(req.headers.host, boundPort())) fail(403, 'Live speech is available only on the local Flowmeet address.', 'live_host_rejected');
+}
+function requireLiveRequest(req) {
+  if (!sameOriginRequest(req, boundPort())) fail(403, 'Live speech requests must come from this local Flowmeet page.', 'live_origin_rejected');
+  if (!hasSessionToken(liveSessionToken, req.headers['x-flowmeet-live-token'])) fail(403, 'Live speech session token is invalid.', 'live_token_rejected');
+}
+function liveSessionId(value) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9-]{1,120}$/.test(value)) fail(400, 'Live speech session id is invalid.', 'invalid_live_session');
+  return value;
+}
 async function readBody(req, limit = JSON_LIMIT) {
   const declared = Number(req.headers['content-length'] || 0);
   if (declared > limit) {
@@ -459,10 +481,77 @@ async function handle(req, res) {
   if (await companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
+  if (method === 'GET' && p === '/api/live/token') {
+    requireLiveHost(req);
+    if (req.headers.origin && !sameOriginRequest(req, boundPort())) fail(403, 'Live speech token requests must come from this local Flowmeet page.', 'live_origin_rejected');
+    return success(res, { token: liveSessionToken });
+  }
+  if (p.startsWith('/api/live/')) requireLiveRequest(req);
+  if (method === 'POST' && p === '/api/live/sessions') {
+    const body = await readJSON(req);
+    const sessionId = liveSessionId(body.sessionId);
+    const meetingId = requireText(body.meetingId, 'Meeting', 100);
+    const recordingId = liveSessionId(requireText(body.recordingId, 'Recording', 120));
+    const baseOffsetMs = Number(body.baseOffsetMs || 0);
+    if (!Number.isSafeInteger(baseOffsetMs) || baseOffsetMs < 0) fail(400, 'Live speech time offset is invalid.', 'invalid_live_offset');
+    const prompt = buildLivePrompt(body.terms);
+    const language = typeof body.language === 'string' ? body.language : 'auto';
+    if (!/^(auto|[a-z]{2,3})$/.test(language)) fail(400, 'Live speech language is invalid.', 'invalid_live_language');
+    const meeting = meetingById(meetingId);
+    if (meeting.status !== 'live') fail(409, 'Live recognition requires an active meeting recording.', 'meeting_not_live');
+    const existingRecording = db.prepare('SELECT meeting_id FROM meeting_recordings WHERE id=?').get(recordingId);
+    if (existingRecording && existingRecording.meeting_id !== meetingId) fail(409, 'Recording does not belong to this meeting.', 'recording_meeting_mismatch');
+    try {
+      await liveWhisper.start({ sessionId, language, prompt, baseOffsetMs });
+    } catch (error) {
+      fail(error.code === 'session_busy' ? 409 : error.code === 'engine_unavailable' ? 503 : 500, error.message || 'Native live speech could not start.', error.code || 'live_start_failed');
+    }
+    const session = liveWhisper.getSession(sessionId);
+    session.meetingId = meetingId; session.recordingId = recordingId;
+    return success(res, { sessionId, baseOffsetMs, maxAudioQueueBytes: liveWhisper.limits.maxQueueBytes }, 201);
+  }
+  let liveMatch = routeMatch(url, /^\/api\/live\/sessions\/([^/]+)\/events$/);
+  if (method === 'POST' && liveMatch) {
+    const session = liveWhisper.getSession(liveSessionId(decodeURIComponent(liveMatch[1])));
+    if (!session) fail(404, 'Live speech session is unavailable.', 'live_session_missing');
+    res.writeHead(200, { 'content-type':'text/event-stream; charset=utf-8', 'cache-control':'no-store', connection:'keep-alive', 'x-accel-buffering':'no', 'x-content-type-options':'nosniff' });
+    const cleanup = createLiveEventSubscriber(session, res, { maxQueueBytes:LIVE_EVENT_QUEUE_LIMIT });
+    req.on('aborted', cleanup);
+    return;
+  }
+  liveMatch = routeMatch(url, /^\/api\/live\/sessions\/([^/]+)\/audio$/);
+  if (method === 'POST' && liveMatch) {
+    const sessionId = liveSessionId(decodeURIComponent(liveMatch[1]));
+    if (!liveWhisper.getSession(sessionId)) fail(404, 'Live speech session is unavailable.', 'live_session_missing');
+    if (!String(req.headers['content-type'] || '').startsWith('application/octet-stream')) fail(415, 'Expected raw Float32 PCM.', 'live_audio_media_type');
+    const elapsedMs = Number(req.headers['x-flowmeet-elapsed-ms']);
+    if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0) fail(400, 'Live speech time is invalid.', 'invalid_live_offset');
+    const raw = await readBody(req, 8 + 16000 * 4);
+    if (!raw.length || raw.length % 4 !== 0 || raw.length > 16000 * 4) fail(413, 'Live audio frame must contain at most one second of PCM.', 'live_audio_frame_too_large');
+    const samples = new Float32Array(raw.length / 4);
+    for (let index = 0; index < samples.length; index++) {
+      samples[index] = raw.readFloatLE(index * 4);
+      if (!Number.isFinite(samples[index])) fail(400, 'Live PCM contains an invalid sample.', 'invalid_live_pcm');
+    }
+    try { liveWhisper.pushAudio(sessionId, { samples, elapsedMs }); }
+    catch (error) { fail(error.code === 'live_queue_overflow' ? 429 : 409, error.message, error.code || 'live_audio_failed'); }
+    return success(res, { accepted: true });
+  }
+  liveMatch = routeMatch(url, /^\/api\/live\/sessions\/([^/]+)\/(stop|cancel)$/);
+  if (method === 'POST' && liveMatch) {
+    const sessionId = liveSessionId(decodeURIComponent(liveMatch[1]));
+    const action = liveMatch[2];
+    if (action === 'cancel') {
+      const cancelled = liveWhisper.cancel(sessionId);
+      return success(res, { cancelled }, cancelled ? 202 : 409);
+    }
+    try { await liveWhisper.stop(sessionId); return success(res, { complete: true }); }
+    catch (error) { fail(504, error.message || 'Native live speech did not finish.', error.code || 'live_stop_failed'); }
+  }
   if (method === 'GET' && p === '/api/bootstrap') return success(res, bootstrap());
   if (method === 'GET' && p === '/api/speech/capabilities') {
     const speech = macSpeechCapabilities();
-    speech.engines.whisperNative = { ...whisperNative.capabilities(), locales: ['auto'], liveStreaming: { available: false, reason: 'native_live_helper_unavailable' } };
+    speech.engines.whisperNative = { ...whisperNative.capabilities(), locales: ['auto'], liveStreaming: liveWhisper.capability() };
     return success(res, { speech });
   }
 
@@ -839,6 +928,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
 });
 function shutdown() {
+  liveWhisper.close();
   server.close(() => { db.close(); process.exit(0); });
   setTimeout(() => process.exit(1), 5000).unref();
 }
