@@ -732,7 +732,9 @@ const server = http.createServer((req, res) => {
 drainFileCleanupQueue();
 reconcilePendingRecordings();
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Meetroom ready at http://127.0.0.1:${PORT}`);
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : PORT;
+  console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
 });
 function shutdown() {
   server.close(() => { db.close(); process.exit(0); });
