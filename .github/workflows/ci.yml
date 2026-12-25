@@ -31,6 +31,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: cmake -S native/live-whisper -B build/live-whisper -DCMAKE_BUILD_TYPE=Release -DFLOWMEET_ENABLE_RESOURCE_METRICS=ON
       - run: cmake --build build/live-whisper --config Release --target flowmeet-whisper-live
+      - name: Verify native helper protocol
+        run: ./build/live-whisper/flowmeet-whisper-live --protocol-version | grep -qx 'flowmeet-whisper-framed-v1'
       - name: Record native runner identity
         run: |
           if [ '${{ matrix.runner }}' = 'macos-15' ]; then
@@ -72,7 +74,6 @@ jobs:
           name: live-whisper-${{ matrix.runner }}-${{ github.sha }}
           path: build/speech-benchmark/live-whisper.json
           if-no-files-found: ignore
-
   macos-companion-package:
     name: macOS companion package (${{ matrix.runner }})
     timeout-minutes: 20

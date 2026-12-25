@@ -33,14 +33,17 @@ test('native whisper adapter invokes CLI with an argument array and parses timed
     const cli = path.join(dir, 'whisper-cli');
     const model = path.join(dir, 'model.bin');
     fs.writeFileSync(model, 'fixture');
-    fs.writeFileSync(cli, '#!/bin/sh\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-of" ]; then out="$2"; shift 2; else shift; fi\ndone\nprintf \'{"transcription":[{"timestamps":{"from":"00:00:01.200","to":"00:00:02.300"},"text":" 測試文字 "}]}\' > "$out.json"\n');
+    fs.writeFileSync(cli, '#!/bin/sh\nout=""\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "-of" ]; then out="$2"; shift 2; else shift; fi\ndone\nprintf \'{"transcription":[{"timestamps":{"from":"00:00:01,200","to":"00:00:02,300"},"text":" 測試文字 "}]}\' > "$out.json"\n');
     fs.chmodSync(cli, 0o755);
     const input = path.join(dir, 'meeting audio.wav');
     fs.writeFileSync(input, 'audio');
     const adapter = createWhisperNativeAdapter({ cliPath: cli, modelPath: model });
     assert.deepEqual(adapter.capabilities(), { available: true, offline: true, reason: null });
     const result = await adapter.transcribeFile(input, { language: 'zh' });
-    assert.deepEqual(result, [{ timestampMs: 1200, endMs: 2300, text: '測試文字' }]);
+    assert.deepEqual(result, { backend: 'default', segments: [{ timestampMs: 1200, endMs: 2300, text: '測試文字' }] });
+    fs.writeFileSync(cli, fs.readFileSync(cli, 'utf8').replace('00:00:01,200', '00:00:01.200').replace('00:00:02,300', '00:00:02.300'));
+    const dotResult = await adapter.transcribeFile(input, { language: 'zh' });
+    assert.deepEqual(dotResult, result);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -71,7 +74,7 @@ printf '{"transcription":[{"timestamps":{"from":"00:00:00.000","to":"00:00:01.00
     fs.chmodSync(cli, 0o755);
     const adapter = createWhisperNativeAdapter({ cliPath: cli, modelPath: model });
     const result = await adapter.transcribeFile(input, { language: 'zh', prompt: [expected] });
-    assert.equal(result[0].text, 'ok');
+    assert.equal(result.segments[0].text, 'ok');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -109,7 +112,7 @@ printf '{"transcription":[{"timestamps":{"from":"00:00:00.000","to":"00:00:01.00
 
     const autoIntel = await run('auto');
     assert.equal(autoIntel.args.includes('-ng'), false);
-    assert.equal(autoIntel.metal, '');
+    assert.equal(autoIntel.metal, '1');
 
     const cpu = await run('cpu', 'darwin', 'arm64');
     assert.equal(cpu.args.includes('-ng'), true);
