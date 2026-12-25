@@ -7,6 +7,10 @@ function fakeWorker() {
   return { calls, postMessage(message, transfer = []) { calls.push({ message, transfer }); } };
 }
 
+function companionSessionStorage(token = 'companion-secret') {
+  return { getItem(key) { return key === 'flowmeet.localSessionToken' ? token : null; } };
+}
+
 test('browser Worker adapter exposes the transport-neutral lifecycle and truthful native capability', () => {
   assert.deepEqual(contract, ['start', 'pushAudio', 'acknowledgeWindow', 'stop', 'cancel', 'resumePending', 'close']);
   assert.deepEqual(nativeLiveCapability, { available: false, reason: 'native_live_helper_unavailable' });
@@ -65,7 +69,7 @@ test('native adapter uses a same-origin token, rebases audio and emits absolute 
     if (url.endsWith('/stop')) return { ok:true, json:async()=>({complete:true}) };
     return { ok:true, json:async()=>({accepted:true}) };
   };
-  const provider = await createNativeProvider({ fetchImpl, onMessage:(message)=>messages.push(message) });
+  const provider = await createNativeProvider({ fetchImpl, sessionStorage:companionSessionStorage(), onMessage:(message)=>messages.push(message) });
   await provider.start({ sessionId:'native1', meetingId:'meeting', recordingId:'recording', baseOffsetMs:8700, terms:['Flowmeet','專案'] });
   const startRequest=requests.find((request)=>request.url==='/api/live/sessions');
   assert.deepEqual(JSON.parse(startRequest.options.body).terms, ['Flowmeet','專案']);
@@ -77,6 +81,13 @@ test('native adapter uses a same-origin token, rebases audio and emits absolute 
   assert.deepEqual(messages.filter((message)=>message.type==='stream-segment').map((message)=>message.segment.timestampMs), [9900]);
   assert.equal(messages.find((message)=>message.type==='stream-complete').native, true);
   await provider.stop('native1');
+  const tokenRequest = requests.find((request)=>request.url==='/api/live/token');
+  assert.equal(tokenRequest.options.headers.authorization, 'Bearer companion-secret');
+  assert.equal(tokenRequest.options.headers['x-flowmeet-live-token'], undefined);
+  for (const request of requests.filter((item)=>item.url.startsWith('/api/live/sessions'))) {
+    assert.equal(request.options.headers.authorization, 'Bearer companion-secret', `${request.url} carries companion auth`);
+    assert.equal(request.options.headers['x-flowmeet-live-token'], 'session-secret', `${request.url} carries live auth`);
+  }
   provider.close();
 });
 
@@ -87,7 +98,7 @@ test('native adapter reports browser queue overflow while preserving provider op
     if (url === '/api/live/sessions') return { ok:true, json:async()=>({maxAudioQueueBytes:32}) };
     return { ok:true, json:async()=>({}) };
   };
-  const provider = await createNativeProvider({ fetchImpl, onMessage:(message)=>messages.push(message) });
+  const provider = await createNativeProvider({ fetchImpl, sessionStorage:companionSessionStorage(), onMessage:(message)=>messages.push(message) });
   await provider.start({ sessionId:'overflow', meetingId:'m', recordingId:'r' });
   assert.equal(provider.pushAudio({ sessionId:'overflow', samples:new Float32Array(16), elapsedMs:0 }), false);
   assert.equal(messages.at(-1).code, 'live_queue_overflow');
@@ -96,18 +107,27 @@ test('native adapter reports browser queue overflow while preserving provider op
 
 test('native cancellation aborts an in-flight audio request before cancelling the helper', async () => {
   let audioSignal;
+  const requests=[];
   const fetchImpl = async (url, options = {}) => {
+    requests.push({ url, options });
     if (url === '/api/live/token') return { ok:true, json:async()=>({token:'token'}) };
     if (url === '/api/live/sessions') return { ok:true, json:async()=>({maxAudioQueueBytes:1024}) };
     if (url.endsWith('/events')) return { ok:true, body:new ReadableStream({}) };
     if (url.endsWith('/audio')) { audioSignal=options.signal; return new Promise((resolve, reject)=>options.signal.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})),{once:true})); }
     return { ok:true, json:async()=>({cancelled:true}) };
   };
-  const provider = await createNativeProvider({ fetchImpl });
+  const provider = await createNativeProvider({ fetchImpl, sessionStorage:companionSessionStorage() });
   await provider.start({ sessionId:'abort', meetingId:'m', recordingId:'r' });
   provider.pushAudio({ sessionId:'abort', samples:new Float32Array([0]), elapsedMs:0 });
   await provider.cancel('abort');
   assert.equal(audioSignal.aborted, true);
+  const tokenRequest=requests.find((request)=>request.url==='/api/live/token');
+  assert.equal(tokenRequest.options.headers.authorization,'Bearer companion-secret');
+  assert.equal(tokenRequest.options.headers['x-flowmeet-live-token'],undefined);
+  for(const request of requests.filter((item)=>item.url.startsWith('/api/live/sessions'))){
+    assert.equal(request.options.headers.authorization,'Bearer companion-secret',`${request.url} carries companion auth`);
+    assert.equal(request.options.headers['x-flowmeet-live-token'],'token',`${request.url} carries live auth`);
+  }
   provider.close();
 });
 
@@ -136,7 +156,7 @@ test('native terminal error releases stop while an audio request is in flight', 
     if(url.endsWith('/stop'))return {ok:true,json:async()=>({complete:true})};
     return {ok:true,json:async()=>({})};
   };
-  const provider=await createNativeProvider({fetchImpl,onMessage:(message)=>messages.push(message)});
+  const provider=await createNativeProvider({fetchImpl,sessionStorage:companionSessionStorage(),onMessage:(message)=>messages.push(message)});
   await provider.start({sessionId:'error-drain',meetingId:'m',recordingId:'r'});
   provider.pushAudio({sessionId:'error-drain',samples:new Float32Array([0.1]),elapsedMs:10});
   const stop=provider.stop('error-drain');

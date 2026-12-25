@@ -45,11 +45,11 @@ function configured(t, options = {}) {
   return { manager, children, helperPath, modelPath };
 }
 
-test('native manager rebases meeting elapsed time to helper session time and awaits final stop', async (t) => {
+test('native manager forwards helper-relative elapsed time and awaits final stop', async (t) => {
   const { manager, children } = configured(t);
   assert.equal(manager.capability().available, true);
   await manager.start({ sessionId: 's1', baseOffsetMs: 8700 });
-  manager.pushAudio('s1', { samples: new Float32Array(160), elapsedMs: 9700 });
+  manager.pushAudio('s1', { samples: new Float32Array(160), elapsedMs: 1000 });
   const audio = children[0].frames.map((frame) => decodeFrames(frame).frames[0]).find((frame) => frame?.type === 'audio');
   assert.equal(audio.elapsedMs, 1000);
   assert.equal(await manager.stop('s1'), true);

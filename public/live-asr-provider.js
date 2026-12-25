@@ -71,10 +71,11 @@
   }
 
   class NativeLiveAsrProvider {
-    constructor(token, { fetchImpl = fetch, onMessage = () => {} } = {}) {
+    constructor(token, { fetchImpl = fetch, onMessage = () => {}, companionToken = '' } = {}) {
       this.token = token;
       this.fetch = fetchImpl;
       this.onMessage = onMessage;
+      this.companionToken = companionToken;
       this.isNative = true;
       this.sessions = new Map();
       this.closed = false;
@@ -148,6 +149,9 @@
       const response = await this.#request(`/api/live/sessions/${encodeURIComponent(sessionId)}/stop`, { method: 'POST' });
       if (!response.ok) throw await this.#error(response, 'Native live speech did not finish.');
       await response.json();
+      // The event stream may deliver the helper's complete event before the HTTP
+      // stop response finishes. That is still a successful stop, not a race loss.
+      if (session.status === 'complete') return true;
       if (session.status !== 'stopping') return false;
       session.status = 'complete';
       return true;
@@ -231,7 +235,11 @@
     #notify(message) { this.onMessage({ ...message, native: true }); }
 
     #request(path, options = {}) {
-      return this.fetch(path, { ...options, headers: { ...(options.headers || {}), 'x-flowmeet-live-token': this.token } });
+      return this.fetch(path, { ...options, headers: {
+        ...(options.headers || {}),
+        ...(this.companionToken ? { authorization: `Bearer ${this.companionToken}` } : {}),
+        'x-flowmeet-live-token': this.token,
+      } });
     }
     async #error(response, fallback) {
       let payload = {}; try { payload = await response.json(); } catch {}
@@ -242,10 +250,16 @@
 
   async function createNativeProvider(options = {}) {
     const fetchImpl = options.fetchImpl || fetch;
-    const response = await fetchImpl('/api/live/token', { cache: 'no-store' });
+    let companionToken = '';
+    try {
+      const storage = options.sessionStorage || globalScope.sessionStorage;
+      companionToken = storage?.getItem('flowmeet.localSessionToken') || '';
+    } catch {}
+    const companionHeaders = companionToken ? { authorization: `Bearer ${companionToken}` } : {};
+    const response = await fetchImpl('/api/live/token', { cache: 'no-store', headers: companionHeaders });
     if (!response.ok) throw new Error('Native live speech session token is unavailable.');
     const { token } = await response.json();
-    return new NativeLiveAsrProvider(token, { ...options, fetchImpl });
+    return new NativeLiveAsrProvider(token, { ...options, fetchImpl, companionToken });
   }
 
   async function createNativeOrWorkerProvider({ createNativeProvider: createNative, createWorkerProvider: createWorker, onNativeFailure } = {}) {
