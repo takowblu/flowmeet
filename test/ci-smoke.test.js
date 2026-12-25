@@ -72,6 +72,7 @@ test('reports macOS speech capabilities without claiming an unavailable native b
   assert.deepEqual(speech.supportedLocales, []);
   assert.equal(speech.engines.speechAnalyzer.available, false);
   assert.equal(speech.engines.whisperNative.available, false);
+  assert.deepEqual(speech.engines.whisperNative.liveStreaming, { available: false, reason: 'native_live_helper_unavailable' });
 });
 
 test('starts with a usable workspace payload', async () => {
