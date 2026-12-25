@@ -26,11 +26,12 @@ start_companion() {
 
   FLOWMEET_COMPANION_NO_OPEN=1 \
   FLOWMEET_COMPANION_READY_FILE="$ready_file" \
+  FLOWMEET_COMPANION_INSTALL_MODEL=1 \
   FLOWMEET_COMPANION_DATA_DIR="$DATA_DIR" \
     "$EXECUTABLE" --smoke-test >"$app_log" 2>&1 &
   APP_PID=$!
 
-  for _ in $(seq 1 80); do
+  for _ in $(seq 1 960); do
     if [[ -s "$ready_file" ]]; then break; fi
     if ! kill -0 "$APP_PID" 2>/dev/null; then
       cat "$app_log" >&2
@@ -42,7 +43,7 @@ start_companion() {
 
   if [[ ! -s "$ready_file" ]]; then
     cat "$app_log" >&2
-    echo "Companion did not become ready in 20 seconds." >&2
+    echo "Companion did not finish first-run model setup and become ready in 4 minutes." >&2
     exit 1
   fi
 
@@ -75,6 +76,64 @@ start_companion() {
   fi
   curl --fail --silent --show-error --header "Authorization: Bearer $SESSION_TOKEN" "$BASE_URL/api/bootstrap" >/dev/null
   curl --fail --silent --show-error --header "Authorization: Bearer $SESSION_TOKEN" "$BASE_URL/AGENT_EXPORT_PROMPT.txt?v=3" >/dev/null
+  local speech_capabilities
+  speech_capabilities="$(curl --fail --silent --show-error --header "Authorization: Bearer $SESSION_TOKEN" "$BASE_URL/api/speech/capabilities")"
+  if ! printf '%s' "$speech_capabilities" | "$NODE" -e '
+    let body = "";
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", chunk => body += chunk);
+    process.stdin.on("end", () => {
+      const capability = JSON.parse(body).speech?.engines?.whisperNative?.liveStreaming;
+      if (!capability?.available || capability.protocol !== "flowmeet-whisper-framed-v1") {
+        console.error("Packaged live Whisper helper is unavailable or failed its protocol probe.");
+        process.exitCode = 1;
+      }
+    });
+  '; then
+    printf '%s\n' "$speech_capabilities" >&2
+    cat "$app_log" >&2
+    return 1
+  fi
+  if [[ "$suffix" == "first" ]]; then
+    FLOWMEET_PACKAGED_HELPER="$APP_PATH/Contents/Resources/Bin/flowmeet-whisper-live" \
+    FLOWMEET_PACKAGED_MODEL="$DATA_DIR/models/ggml-base-q5_1.bin" \
+    FLOWMEET_APP_LIB="$(cd "$APP_PATH/Contents/Resources/app/lib" && pwd)" \
+      "$NODE" -e '
+      const { spawn } = require("node:child_process");
+      const { encodeFrame, decodeFrames } = require(process.env.FLOWMEET_APP_LIB + "/live-whisper-protocol.js");
+      const child = spawn(process.env.FLOWMEET_PACKAGED_HELPER, [process.env.FLOWMEET_PACKAGED_MODEL, "cpu"], { stdio: ["pipe", "pipe", "pipe"] });
+      const startedAt = Date.now();
+      let output = Buffer.alloc(0), stderr = "", sentStop = false, sawComplete = false, settled = false;
+      const timeout = setTimeout(() => finish(new Error("Bundled helper did not start and stop within 300 seconds (elapsed " + (Date.now() - startedAt) + " ms).")), 300000);
+      function finish(error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        if (error) { child.kill("SIGKILL"); console.error(error.message + (stderr ? "\nFull helper stderr:\n" + stderr : "")); process.exitCode = 1; }
+      }
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", chunk => { stderr += chunk; });
+      child.stdout.on("data", chunk => {
+        try {
+          const decoded = decodeFrames(Buffer.concat([output, chunk]));
+          output = decoded.remainder;
+          for (const event of decoded.frames) {
+            if (event.type === "error") return finish(new Error("Bundled helper reported " + event.code + "."));
+            if (event.type === "ready" && !sentStop) { sentStop = true; console.log("Bundled helper loaded verified model in " + (Date.now() - startedAt) + " ms."); child.stdin.write(encodeFrame("stop")); }
+            if (event.type === "complete") { sawComplete = true; child.stdin.end(); }
+          }
+        } catch (error) { finish(error); }
+      });
+      child.once("error", error => finish(error));
+      child.once("close", code => {
+        if (settled) return;
+        if (code === 0 && sentStop && sawComplete) { console.log("Bundled helper ready/stop exchange completed in " + (Date.now() - startedAt) + " ms."); finish(); }
+        else finish(new Error("Bundled helper exited before a complete ready/stop exchange (exit " + code + ")."));
+      });
+      child.stdin.on("error", error => finish(error));
+      child.once("spawn", () => child.stdin.write(encodeFrame("start", { language: "auto" })));
+      '
+  fi
 }
 
 stop_companion() {
@@ -105,4 +164,4 @@ if [[ "$BOOTSTRAP" != *'Companion smoke persisted'* ]]; then
 fi
 stop_companion
 
-echo "Companion startup, authenticated loopback, data persistence, and owned-service shutdown passed."
+echo "Model download/hash verification, bundled helper/model ready-stop exchange, authenticated loopback, data persistence, and owned-service shutdown passed."
