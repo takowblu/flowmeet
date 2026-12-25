@@ -62,6 +62,18 @@ test('serves the app shell', async () => {
   assert.match(await response.text(), /會流/);
 });
 
+test('reports macOS speech capabilities without claiming an unavailable native bridge', async () => {
+  const response = await fetch(`${baseUrl}/api/speech/capabilities`);
+  assert.equal(response.status, 200);
+  const { speech } = await response.json();
+  assert.ok(['macOS', 'unsupported'].includes(speech.platform));
+  assert.equal(typeof speech.architecture, 'string');
+  assert.equal(speech.offlineRecognition, false);
+  assert.deepEqual(speech.supportedLocales, []);
+  assert.equal(speech.engines.speechAnalyzer.available, false);
+  assert.equal(speech.engines.whisperNative.available, false);
+});
+
 test('starts with a usable workspace payload', async () => {
   const response = await fetch(`${baseUrl}/api/bootstrap`);
   assert.equal(response.status, 200);
