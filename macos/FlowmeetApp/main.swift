@@ -12,8 +12,9 @@ final class LocalServiceSupervisor {
     private var localToken = ""
 
     var onUnexpectedExit: ((Int32) -> Void)?
+    var onStatus: ((String) -> Void)?
 
-    func start(onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
+    func start(installModel: Bool = false, onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
         guard let resources = Bundle.main.resourceURL else {
             onFailure("The app bundle is missing its Resources directory.")
             return
@@ -25,6 +26,9 @@ final class LocalServiceSupervisor {
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Flowmeet", isDirectory: true)
+        let modelPath = dataDirectory.appendingPathComponent("models", isDirectory: true)
+            .appendingPathComponent("ggml-base-q5_1.bin")
+        let helper = resources.appendingPathComponent("Bin/flowmeet-whisper-live")
 
         guard FileManager.default.isExecutableFile(atPath: node.path),
               FileManager.default.fileExists(atPath: server.path) else {
@@ -48,6 +52,10 @@ final class LocalServiceSupervisor {
                 "PORT": "0",
                 "MEETROOM_DATA_DIR": dataDirectory.path,
                 "FLOWMEET_LOCAL_TOKEN": localToken,
+                "FLOWMEET_WHISPER_LIVE_HELPER": helper.path,
+                "FLOWMEET_WHISPER_MODEL": modelPath.path,
+                "FLOWMEET_MODEL_INSTALL_ENABLED": "1",
+                "FLOWMEET_MODEL_INSTALL_APPROVED": installModel ? "1" : "0",
             ]
             child.standardOutput = pipe
             child.standardError = pipe
@@ -94,11 +102,20 @@ final class LocalServiceSupervisor {
         }
     }
 
+    func requestModelInstall() -> Bool {
+        guard let process, process.isRunning else { return false }
+        return kill(process.processIdentifier, SIGUSR2) == 0
+    }
+
     private func consumeOutput(_ text: String, onReady: @escaping (URL, URL) -> Void, onFailure: @escaping (String) -> Void) {
         outputBuffer += text
         while let newline = outputBuffer.firstIndex(of: "\n") {
             let line = String(outputBuffer[..<newline]).trimmingCharacters(in: .whitespacesAndNewlines)
             outputBuffer.removeSubrange(...newline)
+            if line.hasPrefix("Flowmeet model:") {
+                onStatus?(String(line.dropFirst("Flowmeet model:".count)).trimmingCharacters(in: .whitespaces))
+                continue
+            }
             guard !didReportReady, line.hasPrefix("Meetroom ready at ") else { continue }
             let endpoint = String(line.dropFirst("Meetroom ready at ".count))
             guard let url = URL(string: endpoint), url.scheme == "http",
@@ -152,6 +169,7 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
     private var baseURL: URL?
     private var statusItem: NSStatusItem?
     private var statusMenuItem: NSMenuItem?
+    private var modelMenuItem: NSMenuItem?
     private var terminationReplyPending = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -161,16 +179,41 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
             self?.baseURL = nil
             self?.statusMenuItem?.title = "Local service stopped (\(status))"
         }
-        supervisor.start(onReady: { [weak self] url, bootstrapURL in
+        let modelPath = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Flowmeet/models/ggml-base-q5_1.bin")
+        let shouldAsk = !FileManager.default.fileExists(atPath: modelPath.path)
+            && !UserDefaults.standard.bool(forKey: "flowmeet.modelSetupPrompted.v1")
+        let shouldDownload = shouldAsk ? askToDownloadModel() : false
+        if shouldAsk { UserDefaults.standard.set(true, forKey: "flowmeet.modelSetupPrompted.v1") }
+        startService(installModel: shouldDownload)
+    }
+
+    private func startService(installModel: Bool) {
+        supervisor.onStatus = { [weak self] message in
+            self?.statusMenuItem?.title = message
+            self?.modelMenuItem?.isEnabled = !message.hasPrefix("downloading") && !message.hasPrefix("ready")
+        }
+        supervisor.start(installModel: installModel, onReady: { [weak self] url, bootstrapURL in
             guard let self else { return }
             self.baseURL = url
-            self.statusMenuItem?.title = "Local service ready"
+            if self.statusMenuItem?.title.hasPrefix("ready") != true {
+                self.statusMenuItem?.title = "Local service ready; speech model status shown below"
+            }
             if ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_NO_OPEN"] != "1" {
                 NSWorkspace.shared.open(bootstrapURL)
             }
         }, onFailure: { [weak self] message in
             self?.showError(message)
         })
+    }
+
+    private func askToDownloadModel() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Set up local speech recognition?"
+        alert.informativeText = "Flowmeet can download and verify its Whisper model (about 60 MB). You can skip this and continue recording; local speech recognition will remain unavailable until you choose Download speech model from the Flowmeet menu. No audio is sent to a cloud service."
+        alert.addButton(withTitle: "Download model")
+        alert.addButton(withTitle: "Skip for now")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -203,6 +246,9 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
         let state = NSMenuItem(title: "Starting local service…", action: nil, keyEquivalent: "")
         state.isEnabled = false
         menu.addItem(state)
+        let modelAction = NSMenuItem(title: "Download speech model (~60 MB)", action: #selector(downloadSpeechModel), keyEquivalent: "")
+        modelAction.target = self
+        menu.addItem(modelAction)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Open Flowmeet", action: #selector(openFlowmeet), keyEquivalent: "o"))
         menu.addItem(NSMenuItem(title: "Quit Flowmeet", action: #selector(quitFlowmeet), keyEquivalent: "q"))
@@ -213,6 +259,16 @@ final class FlowmeetApplication: NSObject, NSApplicationDelegate {
         item.menu = menu
         statusItem = item
         statusMenuItem = state
+        modelMenuItem = modelAction
+    }
+
+    @objc private func downloadSpeechModel() {
+        modelMenuItem?.isEnabled = false
+        statusMenuItem?.title = "Preparing speech model download…"
+        if !supervisor.requestModelInstall() {
+            statusMenuItem?.title = "Speech model retry unavailable; restart Flowmeet and try again"
+            modelMenuItem?.isEnabled = true
+        }
     }
 
     private func showError(_ message: String) {
@@ -238,7 +294,8 @@ func runSmokeTest() -> Never {
         FileHandle.standardError.write(Data("Flowmeet service exited with status \(status)\n".utf8))
         exit(1)
     }
-    supervisor.start(onReady: { _, bootstrapURL in
+    let installModel = ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_INSTALL_MODEL"] == "1"
+    supervisor.start(installModel: installModel, onReady: { _, bootstrapURL in
         guard let path = ProcessInfo.processInfo.environment["FLOWMEET_COMPANION_READY_FILE"] else {
             FileHandle.standardError.write(Data("FLOWMEET_COMPANION_READY_FILE is required\n".utf8))
             exit(1)

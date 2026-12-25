@@ -48,8 +48,8 @@ if [[ -n "$SIGNING_IDENTITY" ]] && ! security find-identity -v -p codesigning \
   echo "FLOWMEET_CODESIGN_IDENTITY must identify an available Developer ID Application certificate." >&2
   exit 1
 fi
-if ! command -v swiftc >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-  echo "swiftc and curl are required to package the macOS companion." >&2
+if ! command -v swiftc >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1; then
+  echo "swiftc, curl, and cmake are required to package the macOS companion." >&2
   exit 1
 fi
 
@@ -63,6 +63,7 @@ printf '%s  %s\n' "$NODE_SHA256" "$WORK_DIR/$ARCHIVE" | shasum -a 256 -c -
 
 mkdir -p "$WORK_DIR/Flowmeet.app/Contents/MacOS" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Bin" \
   "$WORK_DIR/Flowmeet.app/Contents/Resources/app"
 tar -xzf "$WORK_DIR/$ARCHIVE" -C "$WORK_DIR"
 cp "$WORK_DIR/node-v$NODE_VERSION-darwin-$NODE_ARCH/bin/node" \
@@ -81,9 +82,18 @@ swiftc -O -framework AppKit -framework Security -o "$WORK_DIR/Flowmeet.app/Conte
   -module-cache-path "$WORK_DIR/swift-module-cache" \
   "$ROOT_DIR/macos/FlowmeetApp/main.swift"
 
+cmake -S "$ROOT_DIR/native/live-whisper" -B "$WORK_DIR/live-whisper-build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$WORK_DIR/live-whisper-build" --config Release --target flowmeet-whisper-live
+cp "$WORK_DIR/live-whisper-build/flowmeet-whisper-live" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Bin/flowmeet-whisper-live"
+chmod 0755 "$WORK_DIR/Flowmeet.app/Contents/Resources/Bin/flowmeet-whisper-live"
+"$WORK_DIR/Flowmeet.app/Contents/Resources/Bin/flowmeet-whisper-live" --protocol-version \
+  | grep -qx 'flowmeet-whisper-framed-v1'
+
 NODE_BUNDLE="$WORK_DIR/Flowmeet.app/Contents/Resources/Runtime/node"
 test "$("$NODE_BUNDLE" --version)" = "v$NODE_VERSION"
-for binary in "$NODE_BUNDLE" "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet"; do
+for binary in "$NODE_BUNDLE" "$WORK_DIR/Flowmeet.app/Contents/MacOS/Flowmeet" \
+  "$WORK_DIR/Flowmeet.app/Contents/Resources/Bin/flowmeet-whisper-live"; do
   lipo -archs "$binary" | tr ' ' '\n' | grep -Fxq "$MACHO_ARCH" || {
     echo "Packaged binary does not include expected architecture $MACHO_ARCH: $binary" >&2
     exit 1

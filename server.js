@@ -11,6 +11,7 @@ const { createLiveWhisperSessionManager } = require('./lib/live-whisper-session-
 const { createLiveEventSubscriber } = require('./lib/live-whisper-event-stream');
 const { buildLivePrompt } = require('./lib/live-whisper-prompt');
 const { isLoopbackHost, sameOriginRequest, hasSessionToken } = require('./lib/live-whisper-security');
+const { ensureWhisperModel, MODEL_FILE } = require('./lib/whisper-model-installer');
 const whisperNative = createWhisperNativeAdapter();
 const liveWhisper = createLiveWhisperSessionManager();
 const liveSessionToken = randomBytes(32).toString('hex');
@@ -922,15 +923,61 @@ const server = http.createServer((req, res) => {
 
 drainFileCleanupQueue();
 reconcilePendingRecordings();
-server.listen(PORT, '127.0.0.1', () => {
-  const address = server.address();
-  const boundPort = address && typeof address === 'object' ? address.port : PORT;
-  console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
-});
+let shutdownRequested = false;
+const modelInstallAbortController = new AbortController();
+let modelInstallPromise = null;
+function preparePackagedWhisperModel(approved = process.env.FLOWMEET_MODEL_INSTALL_APPROVED === '1') {
+  if (process.env.FLOWMEET_MODEL_INSTALL_ENABLED !== '1') return Promise.resolve();
+  if (modelInstallPromise) return modelInstallPromise;
+  const modelPath = process.env.FLOWMEET_WHISPER_MODEL;
+  modelInstallPromise = (async () => {
+    try {
+      const result = await ensureWhisperModel({
+        modelPath,
+        approved,
+        signal: modelInstallAbortController.signal,
+        onStatus: status => {
+          if (status.status === 'downloading') console.log('Flowmeet model: downloading offline speech model (about 60 MB)…');
+        },
+      });
+      if (result.status === 'ready') console.log(`Flowmeet model: ready (${MODEL_FILE}).`);
+      else if (result.status === 'needs-download') console.log('Flowmeet model: not installed. Use “Download speech model (~60 MB)” in the Flowmeet menu; recording remains available and no cloud fallback is used.');
+      else if (result.status === 'integrity-failed') console.error('Flowmeet model: integrity check failed. Use “Download speech model (~60 MB)” in the Flowmeet menu to replace it after a verified download.');
+      else console.error('Flowmeet model: download failed or offline. Check the connection, then use “Download speech model (~60 MB)” in the Flowmeet menu to retry.');
+    } catch (error) {
+      console.error(`Flowmeet model: setup could not finish (${error.message}). Recording remains available; retry from the Flowmeet menu.`);
+    }
+  })().finally(() => { modelInstallPromise = null; });
+  return modelInstallPromise;
+}
+
+function listenOnLoopback() {
+  if (shutdownRequested) {
+    db.close();
+    process.exit(0);
+    return;
+  }
+  server.listen(PORT, '127.0.0.1', () => {
+    const address = server.address();
+    const boundPort = address && typeof address === 'object' ? address.port : PORT;
+    console.log(`Meetroom ready at http://127.0.0.1:${boundPort}`);
+  });
+}
+
+preparePackagedWhisperModel().finally(listenOnLoopback);
+process.on('SIGUSR2', () => { void preparePackagedWhisperModel(true); });
 function shutdown() {
+  shutdownRequested = true;
+  modelInstallAbortController.abort();
   liveWhisper.close();
-  server.close(() => { db.close(); process.exit(0); });
-  setTimeout(() => process.exit(1), 5000).unref();
+  if (server.listening) server.close(() => { db.close(); process.exit(0); });
+  setTimeout(() => {
+    if (!server.listening) {
+      db.close();
+      process.exit(0);
+    }
+    process.exit(1);
+  }, 5000).unref();
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
