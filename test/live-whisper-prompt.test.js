@@ -12,3 +12,7 @@ test('live Whisper prompt deduplicates terms and respects count and UTF-8 byte l
 test('live Whisper prompt ignores non-string and empty entries', () => {
   assert.equal(buildLivePrompt([null, '', '   ', 42, '有用詞']), '有用詞');
 });
+
+test('live Whisper prompt removes NUL and control characters from saved terms', () => {
+  assert.equal(buildLivePrompt(['A\0B\nC\rD\tE\u001fF\u007fG']), 'A B C D E F G');
+});
