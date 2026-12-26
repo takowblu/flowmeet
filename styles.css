@@ -206,6 +206,23 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .transcript-text { min-width: 0; flex: 1 1 260px; }
 .transcript-edit-button { flex: 0 0 auto; padding: 1px 3px; border: 0; color: #a2674e; background: transparent; font-size: 9px; cursor: pointer; opacity: .72; }
 .transcript-edit-button:hover, .transcript-edit-button:focus-visible { opacity: 1; text-decoration: underline; }
+.transcript-revision-history { margin: 3px 0 0; color: #75837c; font-size: 9px; }
+.transcript-revision-history summary { width: fit-content; cursor: pointer; }
+.transcript-revision-history ol { display: grid; gap: 5px; margin: 6px 0 0; padding-left: 17px; }
+.transcript-revision-history li { padding: 5px 7px; border-left: 2px solid #d7e5dd; background: #f7faf8; }
+.transcript-revision-history time { color: #929d98; font-size: 8px; }
+.transcript-revision-history p { margin: 2px 0; color: #5c514a; line-height: 1.55; }
+.transcript-revision-history li span { color: var(--teal-700); font-weight: 600; }
+.transcript-source-badge { padding: 1px 4px; border-radius: 4px; color: #795b2d; background: #f8eed8; font-size: 8px; font-weight: 650; }
+.transcription-candidate-list { margin-top: 9px; padding: 8px 10px; border: 1px solid #dce9e2; border-radius: 8px; background: #f7faf8; color: #5c6c63; font-size: 9px; }
+.transcription-candidate-list > summary, .transcription-candidate > summary { cursor: pointer; font-weight: 650; }
+.transcription-candidate-list > p { margin: 6px 0; color: #78867e; line-height: 1.55; }
+.transcription-candidate { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: #fff; }
+.transcription-candidate ol { display: grid; gap: 4px; margin: 6px 0 0; padding-left: 20px; }
+.transcription-candidate li { display: grid; grid-template-columns: 42px minmax(0,1fr) auto; align-items: start; gap: 6px; }
+.transcription-candidate time { color: #8a968e; font-variant-numeric: tabular-nums; }
+.transcription-candidate li span { color: #514a43; line-height: 1.55; }
+.transcription-candidate li small { grid-column: 2 / -1; color: #73857b; }
 .transcript-edit-form { display: grid; gap: 6px; padding-top: 5px; }
 .transcript-edit-form textarea { width: 100%; min-height: 54px; resize: vertical; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: #fff; font: inherit; font-size: 10px; line-height: 1.6; }
 .transcript-edit-actions { display: flex; align-items: center; gap: 7px; }

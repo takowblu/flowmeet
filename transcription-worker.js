@@ -251,6 +251,16 @@ async function stopStreamSession(sessionId) {
   void pumpStreamQueue(session);
 }
 
+async function cancelStreamSession(sessionId) {
+  const session = liveSessions.get(sessionId);
+  if (!session || session.sessionId !== sessionId) return;
+  // Keep already persisted windows recoverable; discard only the uncommitted in-memory tail.
+  session.audio = new Float32Array(0);
+  session.closed = true;
+  try { await session.persisting; } catch {}
+  void pumpStreamQueue(session);
+}
+
 function inspectSpeechSignal(audio, sampleRate = 16000) {
   if (!(audio instanceof Float32Array) || audio.length < sampleRate / 4) return { speechLike: false, reason: '音訊太短或格式不正確。' };
   const frameSize = Math.max(160, Math.round(sampleRate * 0.02));
@@ -347,6 +357,7 @@ self.onmessage = async ({ data }) => {
   if (data?.type === 'stream-resume') { try { await restoreAsrSessions(); } catch (error) { self.postMessage({type:'stream-recovery-error',message:`辨識佇列恢復失敗：${error.message}`}); } return; }
   if (data?.type === 'stream-audio') { enqueueStreamAudio(data); return; }
   if (data?.type === 'stream-stop') { await stopStreamSession(data.sessionId); return; }
+  if (data?.type === 'stream-cancel') { await cancelStreamSession(data.sessionId); return; }
   if (data?.type === 'stream-window-ack') { const session=liveSessions.get(data.sessionId);if(session?.ack?.windowId===data.windowId){session.ack.success=Boolean(data.success);session.ack.resolve();}return; }
   if (data?.type !== 'transcribe') return;
   try {
