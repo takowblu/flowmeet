@@ -1,0 +1,116 @@
+{
+  "recordedAt": "2026-12-26",
+  "sourceRun": "https://github.com/takowblu/flowmeet/actions/runs/51902253079",
+  "helperRevision": "a8d002cfd879315632a579e73f0148d06959de36",
+  "model": {
+    "file": "ggml-base-q5_1.bin",
+    "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+  },
+  "dataset": {
+    "source": "JacobLinCool/common_voice_19_0_zh-TW, test split, CC0-1.0",
+    "fixtureCount": 12,
+    "totalAudioSeconds": 45.036,
+    "license": "CC0-1.0"
+  },
+  "method": {
+    "repetitions": 5,
+    "language": "zh",
+    "prompt": "none",
+    "backendOrder": "Alternates CPU→Metal and Metal→CPU by corpus repetition.",
+    "timing": "Cold end-to-end includes helper process startup, model load, PCM transfer, inference, and final event. MP3 decode to PCM is done before timing.",
+    "cpuMetric": "Per-helper getrusage user/system CPU time inside whisper_full. CPU core-equivalent utilization is CPU time divided by inference wall time; CPU capacity share additionally divides by logical processor count.",
+    "gpuMetric": "Summed Metal command-buffer GPUStartTime-to-GPUEndTime duration from the pinned ggml-metal backend. Its ratio to helper inference wall time is a helper GPU busy-time proxy, not whole-device GPU utilization.",
+    "successes": "Each backend ran 12 clips per repetition (60 attempts); all attempts succeeded and runtime was confirmed."
+  },
+  "runners": [
+    {
+      "arch": "x64",
+      "cpuBrand": "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz",
+      "os": "macOS 15.8.3",
+      "environment": "GitHub-hosted runner VM; not a user-owned physical Mac."
+    },
+    {
+      "arch": "arm64",
+      "cpuBrand": "Apple M1 (Virtual)",
+      "os": "macOS 15.8.3",
+      "environment": "GitHub-hosted runner VM; not a user-owned physical Mac."
+    }
+  ],
+  "results": [
+    {
+      "arch": "x64",
+      "cpuBrand": "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz",
+      "backend": "cpu",
+      "clipsAttempted": 60,
+      "clipsSucceeded": 60,
+      "failed": 0,
+      "completeRepetitions": 5,
+      "weightedCerMedian": 0.41975308641975306,
+      "exactMatchRateMedian": 0.3333333333333333,
+      "corpusWallMsMedian": 30334.937047999934,
+      "corpusRtfMedian": 0.6735708554933816,
+      "cpuTimeMsMedian": 92347.17000000001,
+      "cpuCapacitySharePercentMedian": 81.7064391206071,
+      "gpuCommandBufferTimeMsMedian": 0,
+      "gpuBusyWallSharePercentMedian": 0
+    },
+    {
+      "arch": "x64",
+      "cpuBrand": "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz",
+      "backend": "metal",
+      "clipsAttempted": 60,
+      "clipsSucceeded": 60,
+      "failed": 0,
+      "completeRepetitions": 5,
+      "weightedCerMedian": 0.4074074074074074,
+      "exactMatchRateMedian": 0.3333333333333333,
+      "corpusWallMsMedian": 101129.622883,
+      "corpusRtfMedian": 2.2455285301314505,
+      "cpuTimeMsMedian": 193888.93300000002,
+      "cpuCapacitySharePercentMedian": 54.62688624269097,
+      "gpuCommandBufferTimeMsMedian": 16357.319145999998,
+      "gpuBusyWallSharePercentMedian": 17.719250416014628
+    },
+    {
+      "arch": "arm64",
+      "cpuBrand": "Apple M1 (Virtual)",
+      "backend": "cpu",
+      "clipsAttempted": 60,
+      "clipsSucceeded": 60,
+      "failed": 0,
+      "completeRepetitions": 5,
+      "weightedCerMedian": 0.41975308641975306,
+      "exactMatchRateMedian": 0.3333333333333333,
+      "corpusWallMsMedian": 14083.965708000032,
+      "corpusRtfMedian": 0.3127268342659213,
+      "cpuTimeMsMedian": 34807.89100000001,
+      "cpuCapacitySharePercentMedian": 87.51717583058496,
+      "gpuCommandBufferTimeMsMedian": 0,
+      "gpuBusyWallSharePercentMedian": 0
+    },
+    {
+      "arch": "arm64",
+      "cpuBrand": "Apple M1 (Virtual)",
+      "backend": "metal",
+      "clipsAttempted": 60,
+      "clipsSucceeded": 60,
+      "failed": 0,
+      "completeRepetitions": 5,
+      "weightedCerMedian": 0.4074074074074074,
+      "exactMatchRateMedian": 0.3333333333333333,
+      "corpusWallMsMedian": 66414.76403899994,
+      "corpusRtfMedian": 1.4747038822053455,
+      "cpuTimeMsMedian": 57096.723,
+      "cpuCapacitySharePercentMedian": 42.515967690770935,
+      "gpuCommandBufferTimeMsMedian": 16577.157579,
+      "gpuBusyWallSharePercentMedian": 34.488524956380424
+    }
+  ],
+  "limitations": [
+    "Both systems are GitHub-hosted runner VMs; Apple M1 is explicitly virtual, so these results do not establish physical Apple Silicon performance.",
+    "The 12 short clips are zh-TW read speech, not bilingual conversation or meeting audio.",
+    "Prompt source is none; these results do not evaluate Whisper vocabulary prompt efficacy.",
+    "A Metal GPU busy-time value is a helper command-buffer time proxy divided by inference wall time, not whole-device GPU utilization.",
+    "No energy was measured or inferred."
+  ]
+}
