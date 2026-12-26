@@ -112,5 +112,125 @@
     "Prompt source is none; these results do not evaluate Whisper vocabulary prompt efficacy.",
     "A Metal GPU busy-time value is a helper command-buffer time proxy divided by inference wall time, not whole-device GPU utilization.",
     "No energy was measured or inferred."
+  ],
+  "reruns": [
+    {
+      "sourceRun": "https://github.com/takowblu/flowmeet/actions/runs/51908581990",
+      "recordedAt": "2026-12-26T06:43:23.089Z",
+      "purpose": "paired hosted VM rerun; kept separate from original run due VM variance",
+      "engineRevision": "a8d002cfd879315632a579e73f0148d06959de36",
+      "model": {
+        "file": "ggml-base-q5_1.bin",
+        "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+      },
+      "dataset": {
+        "source": "JacobLinCool/common_voice_19_0_zh-TW, test split, CC0-1.0",
+        "fixtureCount": 12,
+        "totalAudioSeconds": 45.036,
+        "language": "zh",
+        "prompt": "none",
+        "repetitions": 5,
+        "attemptsPerBackend": 60
+      },
+      "runners": [
+        {
+          "arch": "x64",
+          "cpuBrand": "Intel(R) Core(TM) i7-8700B CPU @ 3.20GHz",
+          "osVersion": "15.8.3",
+          "environment": "GitHub-hosted runner VM; not a physical Mac."
+        },
+        {
+          "arch": "arm64",
+          "cpuBrand": "Apple M1 (Virtual)",
+          "osVersion": "15.8.3",
+          "environment": "GitHub-hosted runner VM; not a user-owned physical Mac."
+        }
+      ],
+      "results": [
+        {
+          "arch": "x64",
+          "backend": "cpu",
+          "clipsAttempted": 60,
+          "clipsSucceeded": 60,
+          "failed": 0,
+          "completeRepetitions": 5,
+          "weightedCerMedian": 0.41975308641975306,
+          "exactMatchRateMedian": 0.3333333333333333,
+          "corpusWallMsMedian": 29915.618791000103,
+          "corpusRtfMedian": 0.6642601205924172,
+          "cpuUserMsMedian": 83026.914,
+          "cpuSystemMsMedian": 4181.977000000001,
+          "cpuTimeMsMedian": 87208.891,
+          "cpuCoreEquivalentUtilizationPercentMedian": 327.7295618504767,
+          "cpuCapacitySharePercentMedian": 81.93239046261918,
+          "gpuCommandBufferTimeMsMedian": 0,
+          "gpuBusyWallSharePercentMedian": 0
+        },
+        {
+          "arch": "x64",
+          "backend": "metal",
+          "clipsAttempted": 60,
+          "clipsSucceeded": 60,
+          "failed": 0,
+          "completeRepetitions": 5,
+          "weightedCerMedian": 0.4074074074074074,
+          "exactMatchRateMedian": 0.3333333333333333,
+          "corpusWallMsMedian": 93476.655951,
+          "corpusRtfMedian": 2.0755985422994936,
+          "cpuUserMsMedian": 161677.15300000002,
+          "cpuSystemMsMedian": 20646.94,
+          "cpuTimeMsMedian": 181791.82600000003,
+          "cpuCoreEquivalentUtilizationPercentMedian": 220.18478045726425,
+          "cpuCapacitySharePercentMedian": 55.04619511431606,
+          "gpuCommandBufferTimeMsMedian": 16107.944017,
+          "gpuBusyWallSharePercentMedian": 19.50981072713934
+        },
+        {
+          "arch": "arm64",
+          "backend": "cpu",
+          "clipsAttempted": 60,
+          "clipsSucceeded": 60,
+          "failed": 0,
+          "completeRepetitions": 5,
+          "weightedCerMedian": 0.41975308641975306,
+          "exactMatchRateMedian": 0.3333333333333333,
+          "corpusWallMsMedian": 16725.808875999966,
+          "corpusRtfMedian": 0.3713875316635573,
+          "cpuUserMsMedian": 39462.417,
+          "cpuSystemMsMedian": 1043.173,
+          "cpuTimeMsMedian": 40475.436,
+          "cpuCoreEquivalentUtilizationPercentMedian": 257.11289102184503,
+          "cpuCapacitySharePercentMedian": 85.70429700728167,
+          "gpuCommandBufferTimeMsMedian": 0,
+          "gpuBusyWallSharePercentMedian": 0
+        },
+        {
+          "arch": "arm64",
+          "backend": "metal",
+          "clipsAttempted": 60,
+          "clipsSucceeded": 60,
+          "failed": 0,
+          "completeRepetitions": 5,
+          "weightedCerMedian": 0.4074074074074074,
+          "exactMatchRateMedian": 0.3333333333333333,
+          "corpusWallMsMedian": 62261.68116799995,
+          "corpusRtfMedian": 1.3824869253042,
+          "cpuUserMsMedian": 48568.755999999994,
+          "cpuSystemMsMedian": 8401.474,
+          "cpuTimeMsMedian": 56970.229999999996,
+          "cpuCoreEquivalentUtilizationPercentMedian": 134.23134810803083,
+          "cpuCapacitySharePercentMedian": 44.743782702676945,
+          "gpuCommandBufferTimeMsMedian": 14739.260297,
+          "gpuBusyWallSharePercentMedian": 34.901087859321805
+        }
+      ],
+      "limitations": [
+        "Both runners are hosted VMs; Apple M1 is virtual, not a physical Apple Silicon system.",
+        "12 short zh-TW read-speech clips are not bilingual meeting audio.",
+        "No prompt was used; this run does not evaluate prompt efficacy.",
+        "GPU busy time is a helper command-buffer proxy, not whole-device GPU utilization.",
+        "No energy was measured or inferred."
+      ]
+    }
   ]
 }
