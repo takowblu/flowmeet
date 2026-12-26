@@ -1,6 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
+const LANGUAGE_STRATA = new Set(['zh', 'en', 'mixed']);
 
 function validateManifest(rows, audioFiles = {}) {
   if (!Array.isArray(rows)) return ['manifest must be an array'];
@@ -145,6 +146,9 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
     if (!['test', 'heldout'].includes(record.split)) {
       throw new TypeError(`${at}.split must be test or heldout; training and validation rows are not scored`);
     }
+    if (record.languageStratum !== undefined && !LANGUAGE_STRATA.has(record.languageStratum)) {
+      throw new TypeError(`${at}.languageStratum must be zh, en, or mixed`);
+    }
     if (typeof record.referenceText !== 'string' || !record.referenceText.trim()) {
       throw new TypeError(`${at}.referenceText is required`);
     }
@@ -164,7 +168,7 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
         falseNegative: Math.max(0, referenceOccurrences - hypothesisOccurrences),
       };
     });
-    return { id: record.id, split: record.split, terms };
+    return { id: record.id, split: record.split, languageStratum: record.languageStratum || null, terms };
   });
 
   const termScores = uniqueTerms.map(({ displayTerm, normalizedTerm }) => {
@@ -214,6 +218,27 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
   const glossaryTermsSha256 = createHash('sha256').update(JSON.stringify(canonicalGlossary)).digest('hex');
   const precision = ratio(totals.truePositive, totals.truePositive + totals.falsePositive);
   const recall = ratio(totals.truePositive, totals.truePositive + totals.falseNegative);
+  const byLanguageStratum = {};
+  for (const languageStratum of LANGUAGE_STRATA) {
+    const rows = scoredRecords.filter(record => record.languageStratum === languageStratum);
+    if (rows.length === 0) continue;
+    const stratumTotals = rows.flatMap(record => record.terms).reduce((sum, item) => ({
+      referenceOccurrences: sum.referenceOccurrences + item.referenceOccurrences,
+      hypothesisOccurrences: sum.hypothesisOccurrences + item.hypothesisOccurrences,
+      truePositive: sum.truePositive + item.truePositive,
+      falsePositive: sum.falsePositive + item.falsePositive,
+      falseNegative: sum.falseNegative + item.falseNegative,
+    }), { referenceOccurrences:0, hypothesisOccurrences:0, truePositive:0, falsePositive:0, falseNegative:0 });
+    const stratumPrecision = ratio(stratumTotals.truePositive, stratumTotals.truePositive + stratumTotals.falsePositive);
+    const stratumRecall = ratio(stratumTotals.truePositive, stratumTotals.truePositive + stratumTotals.falseNegative);
+    byLanguageStratum[languageStratum] = {
+      records: rows.length,
+      ...stratumTotals,
+      precision: stratumPrecision,
+      recall: stratumRecall,
+      f1: f1Score(stratumTotals.truePositive, stratumTotals.falsePositive, stratumTotals.falseNegative),
+    };
+  }
   return {
     measurement: 'literal normalized glossary occurrence scoring; this does not establish that prompting improved recognition',
     leakageControls: {
@@ -242,8 +267,107 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
       recall,
       f1: f1Score(totals.truePositive, totals.falsePositive, totals.falseNegative),
     },
+    byLanguageStratum,
     terms: termScores,
     records: scoredRecords,
+  };
+}
+
+function scorePairedPromptComparison({ glossary, baselineRecords, promptedRecords } = {}) {
+  if (!Array.isArray(baselineRecords) || !Array.isArray(promptedRecords)) {
+    throw new TypeError('baselineRecords and promptedRecords must be arrays');
+  }
+  if (baselineRecords.length !== promptedRecords.length) {
+    throw new RangeError('baseline and prompted record counts must match');
+  }
+  if (baselineRecords.length === 0) throw new TypeError('baselineRecords and promptedRecords must be non-empty arrays');
+  const promptedById = new Map();
+  for (const [index, record] of promptedRecords.entries()) {
+    if (!record || typeof record.id !== 'string' || !record.id.trim()) {
+      throw new TypeError(`prompted record ${index + 1}.id is required`);
+    }
+    if (promptedById.has(record.id)) throw new TypeError(`prompted records contain duplicate id ${record.id}`);
+    promptedById.set(record.id, record);
+  }
+
+  const pairedRows = baselineRecords.map((baseline, index) => {
+    if (!baseline || typeof baseline.id !== 'string' || !baseline.id.trim()) {
+      throw new TypeError(`baseline record ${index + 1}.id is required`);
+    }
+    const prompted = promptedById.get(baseline.id);
+    if (!prompted) throw new Error(`prompted run is missing baseline record ${baseline.id}`);
+    if (!LANGUAGE_STRATA.has(baseline.languageStratum)
+        || baseline.languageStratum !== prompted.languageStratum) {
+      throw new Error(`paired record ${baseline.id} has mismatched or invalid language strata`);
+    }
+    if (!['test', 'heldout'].includes(baseline.split) || baseline.split !== prompted.split) {
+      throw new Error(`paired record ${baseline.id} has mismatched or invalid held-out split`);
+    }
+    if (typeof baseline.audioSha256 !== 'string' || !/^[a-f\d]{64}$/i.test(baseline.audioSha256)
+        || baseline.audioSha256.toLowerCase() !== String(prompted.audioSha256 || '').toLowerCase()) {
+      throw new Error(`paired record ${baseline.id} has mismatched or invalid audio SHA-256`);
+    }
+    if (baseline.referenceText !== prompted.referenceText) {
+      throw new Error(`paired record ${baseline.id} has mismatched reference text`);
+    }
+    const referenceChars = [...normalizeTranscript(baseline.referenceText)].length;
+    if (referenceChars === 0) throw new Error(`paired record ${baseline.id} has an empty normalized reference`);
+    return {
+      id: baseline.id,
+      split: baseline.split,
+      languageStratum: baseline.languageStratum,
+      referenceChars,
+      baselineCer: characterErrorRate(baseline.referenceText, baseline.hypothesisText),
+      promptedCer: characterErrorRate(prompted.referenceText, prompted.hypothesisText),
+    };
+  });
+  if (pairedRows.length !== promptedById.size) throw new Error('baseline and prompted record IDs must match exactly');
+
+  const summarizePairs = rows => {
+    const referenceChars = rows.reduce((sum, row) => sum + row.referenceChars, 0);
+    const baselineWeightedErrors = rows.reduce((sum, row) => sum + row.baselineCer * row.referenceChars, 0);
+    const promptedWeightedErrors = rows.reduce((sum, row) => sum + row.promptedCer * row.referenceChars, 0);
+    const baselineCer = referenceChars ? baselineWeightedErrors / referenceChars : null;
+    const promptedCer = referenceChars ? promptedWeightedErrors / referenceChars : null;
+    const deltas = rows.map(row => row.promptedCer - row.baselineCer);
+    return {
+      records: rows.length,
+      referenceCharacters: referenceChars,
+      baselineWeightedCer: baselineCer,
+      promptedWeightedCer: promptedCer,
+      weightedCerDelta: baselineCer === null || promptedCer === null ? null : promptedCer - baselineCer,
+      perRecordCerDelta: summarizeRuns(deltas),
+    };
+  };
+  const baselineScore = scoreHeldOutTerminology({ glossary, records: baselineRecords });
+  const promptedScore = scoreHeldOutTerminology({ glossary, records: promptedRecords });
+  const byLanguageStratum = {};
+  for (const languageStratum of LANGUAGE_STRATA) {
+    const rows = pairedRows.filter(record => record.languageStratum === languageStratum);
+    if (!rows.length) continue;
+    byLanguageStratum[languageStratum] = {
+      cer: summarizePairs(rows),
+      terminology: {
+        baseline: baselineScore.byLanguageStratum[languageStratum],
+        prompted: promptedScore.byLanguageStratum[languageStratum],
+      },
+    };
+  }
+  return {
+    measurement: 'paired no-prompt versus frozen-prompt held-out comparison; this does not establish causality beyond the declared evaluation data',
+    pairing: {
+      recordCount: pairedRows.length,
+      verifiedSameAudioSha256: true,
+      verifiedSameReferenceText: true,
+      verifiedSameSplitAndLanguageStratum: true,
+      languageStrata: Object.keys(byLanguageStratum),
+    },
+    cer: summarizePairs(pairedRows),
+    terminology: { baseline:baselineScore, prompted:promptedScore },
+    byLanguageStratum,
+    records: pairedRows.map(({ id, split, languageStratum, baselineCer, promptedCer }) => ({
+      id, split, languageStratum, baselineCer, promptedCer, cerDelta:promptedCer - baselineCer,
+    })),
   };
 }
 
@@ -271,4 +395,12 @@ function summarizeRuns(values) {
   return { count: sorted.length, median, q1, q3, iqr: q3 - q1 };
 }
 
-module.exports = { validateManifest, normalizeTranscript, characterErrorRate, realTimeFactor, summarizeRuns, scoreHeldOutTerminology };
+module.exports = {
+  validateManifest,
+  normalizeTranscript,
+  characterErrorRate,
+  realTimeFactor,
+  summarizeRuns,
+  scoreHeldOutTerminology,
+  scorePairedPromptComparison,
+};

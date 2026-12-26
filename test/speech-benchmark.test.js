@@ -8,6 +8,7 @@ const {
   realTimeFactor,
   summarizeRuns,
   scoreHeldOutTerminology,
+  scorePairedPromptComparison,
 } = require('../scripts/speech-benchmark.js');
 const { runnerMetadata } = require('../scripts/run-live-whisper-benchmark.js');
 
@@ -78,6 +79,76 @@ test('held-out terminology scoring deduplicates normalized glossary entries and 
   assert.equal(result.totals.precision, 4 / 5);
   assert.equal(result.totals.recall, 1);
   assert.ok(Math.abs(result.totals.f1 - (8 / 9)) < Number.EPSILON * 2);
+});
+
+test('held-out terminology scorer reports occurrence metrics by zh, en, and mixed strata', () => {
+  const result = scoreHeldOutTerminology({
+    glossary: {
+      terms: ['Flowmeet'], source: 'project glossary frozen before evaluation',
+      predeclaredAt: '2026-01-01T00:00:00.000Z',
+    },
+    records: [
+      { id:'zh', split:'test', languageStratum:'zh', referenceText:'Flowmeet', hypothesisText:'Flowmeet' },
+      { id:'en', split:'test', languageStratum:'en', referenceText:'Flowmeet', hypothesisText:'' },
+      { id:'mixed', split:'test', languageStratum:'mixed', referenceText:'Flowmeet', hypothesisText:'Flowmeet Flowmeet' },
+    ],
+  });
+  assert.deepEqual(Object.keys(result.byLanguageStratum).sort(), ['en', 'mixed', 'zh']);
+  assert.equal(result.byLanguageStratum.zh.recall, 1);
+  assert.equal(result.byLanguageStratum.en.recall, 0);
+  assert.equal(result.byLanguageStratum.mixed.precision, 0.5);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary:{ terms:['Flowmeet'], source:'frozen', predeclaredAt:'2026-01-01T00:00:00Z' },
+    records:[{ id:'bad', split:'test', languageStratum:'fr', referenceText:'Flowmeet', hypothesisText:'Flowmeet' }],
+  }), /languageStratum must be zh, en, or mixed/);
+});
+
+test('paired prompt comparison verifies identical held-out records and reports CER and terminology by stratum', () => {
+  const glossary = {
+    terms:['Flowmeet', 'OpenAI'], source:'project glossary frozen from train/dev',
+    predeclaredAt:'2026-01-01T00:00:00.000Z',
+  };
+  const baselineRecords = [
+    { id:'zh-1', split:'test', languageStratum:'zh', audioSha256:'a'.repeat(64), referenceText:'Flowmeet', hypothesisText:'' },
+    { id:'en-1', split:'test', languageStratum:'en', audioSha256:'b'.repeat(64), referenceText:'OpenAI', hypothesisText:'OpenAI' },
+    { id:'mixed-1', split:'heldout', languageStratum:'mixed', audioSha256:'c'.repeat(64), referenceText:'Flowmeet OpenAI', hypothesisText:'Flowmeet' },
+  ];
+  const promptedRecords = [
+    { ...baselineRecords[0], hypothesisText:'Flowmeet' },
+    { ...baselineRecords[1], hypothesisText:'OpenAI' },
+    { ...baselineRecords[2], hypothesisText:'Flowmeet OpenAI' },
+  ];
+  const result = scorePairedPromptComparison({ glossary, baselineRecords, promptedRecords });
+  assert.equal(result.pairing.verifiedSameAudioSha256, true);
+  assert.deepEqual(Object.keys(result.byLanguageStratum).sort(), ['en', 'mixed', 'zh']);
+  assert.ok(result.cer.weightedCerDelta < 0);
+  assert.equal(result.byLanguageStratum.zh.terminology.prompted.recall, 1);
+  assert.equal(result.records.length, 3);
+  assert.match(result.measurement, /does not establish causality/);
+});
+
+test('paired prompt comparison rejects changed audio, references, strata, and record sets', () => {
+  const glossary = {
+    terms:['Flowmeet'], source:'project glossary frozen before evaluation',
+    predeclaredAt:'2026-01-01T00:00:00.000Z',
+  };
+  const baselineRecords = [{
+    id:'one', split:'test', languageStratum:'zh', audioSha256:'a'.repeat(64),
+    referenceText:'Flowmeet', hypothesisText:'Flowmeet',
+  }];
+  const makePrompted = changes => [{ ...baselineRecords[0], ...changes }];
+  assert.throws(() => scorePairedPromptComparison({
+    glossary, baselineRecords, promptedRecords:makePrompted({ audioSha256:'b'.repeat(64) }),
+  }), /mismatched or invalid audio SHA-256/);
+  assert.throws(() => scorePairedPromptComparison({
+    glossary, baselineRecords, promptedRecords:makePrompted({ referenceText:'Flowmeet LLC' }),
+  }), /mismatched reference text/);
+  assert.throws(() => scorePairedPromptComparison({
+    glossary, baselineRecords, promptedRecords:makePrompted({ languageStratum:'en' }),
+  }), /mismatched or invalid language strata/);
+  assert.throws(() => scorePairedPromptComparison({
+    glossary, baselineRecords, promptedRecords:[],
+  }), /record counts must match/);
 });
 
 test('held-out terminology scoring rejects non-held-out records and a glossary frozen after scoring starts', () => {

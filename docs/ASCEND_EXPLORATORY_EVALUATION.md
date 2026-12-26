@@ -21,7 +21,20 @@ The new output directory contains `audio/`, a runner-compatible `manifest.json`,
 
 Prepare one glossary prompt from train/dev material without opening the test references. Save it outside the repository, record its creation time and SHA-256, and do not revise it after inspecting test results. The scorer can validate the recorded timestamp and split fields, but cannot prove that a person did not previously inspect the test references.
 
-Run the same test manifest twice using the same helper, model, whisper.cpp revision, language setting, repetition count, and backend settings. Omit `--prompt-file` for the baseline; pass the frozen prompt for the paired run. Keep both output JSON files local. Compare per-record CER and the existing held-out glossary occurrence precision/recall/F1; summarize paired differences overall and by the manifest's `zh`, `en`, and `mixed` labels. Record wall time/RTF, CPU time/utilization, and available GPU time/utilization proxies. Do not infer energy use from these metrics.
+Run the same test manifest twice using the same helper, model, whisper.cpp revision, language setting, repetition count, and backend settings. Omit `--prompt-file` for the baseline; pass the frozen prompt for the paired run. Keep both output JSON files local. Compare them with the paired, stratified tool:
+
+```sh
+node scripts/compare-whisper-prompts.js \
+  --baseline /absolute/path/outside/flowmeet/ascend-no-prompt.json \
+  --prompted /absolute/path/outside/flowmeet/ascend-frozen-prompt.json \
+  --manifest /absolute/path/outside/flowmeet/ascend-test/manifest.json \
+  --glossary /absolute/path/outside/flowmeet/frozen-glossary.json \
+  --prompt-file /absolute/path/outside/flowmeet/frozen-glossary.txt \
+  --backend cpu --split test \
+  --output /absolute/path/outside/flowmeet/ascend-cpu-prompt-comparison.json
+```
+
+Repeat with `--backend metal` when Metal is available. The tool verifies paired file hashes, references, run settings, and frozen prompt hash, then reports per-record CER and glossary occurrence precision/recall/F1 overall and by the manifest's `zh`, `en`, and `mixed` labels. It also carries through CPU/GPU time and utilization proxies from each run. Do not infer energy use from these metrics.
 
 Even a clean paired result remains exploratory because the corpus is not meeting audio and does not represent Taiwan Mandarin or multi-speaker meeting conditions. A separate explicitly authorized, de-identified, meeting-split corpus is still required for product acceptance.
 
