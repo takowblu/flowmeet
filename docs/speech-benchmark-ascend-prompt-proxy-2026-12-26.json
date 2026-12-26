@@ -1,0 +1,113 @@
+{
+  "date": "2026-12-26",
+  "classification": "exploratory conversational code-switching proxy only; not meeting acceptance or Taiwan Mandarin evidence",
+  "source": {
+    "dataset": "CAiRE/ASCEND",
+    "revision": "737e9800ae31be9932ba8464c80366559bd28424",
+    "split": "speaker-disjoint test",
+    "license": "CC BY-SA 4.0",
+    "attribution": "ASCEND, CAiRE/HKUST; https://huggingface.co/datasets/CAiRE/ASCEND; https://arxiv.org/abs/2112.06223"
+  },
+  "prompt": {
+    "terms": [
+      "海鲜",
+      "sea food"
+    ],
+    "source": "first 100 train + first 100 validation rows only",
+    "predeclaredAt": "2026-12-26T05:43:11Z",
+    "utf8Bytes": 16,
+    "sha256": "1d1cea18255529f602d2aec774784d0335c7948c4938cb40cdf0e9d125d0e3c8"
+  },
+  "method": {
+    "helper": "Flowmeet live whisper helper",
+    "whisperCppRevision": "a8d002cfd879315632a579e73f0148d06959de36",
+    "model": "ggml-base-q5_1.bin",
+    "modelSha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+    "platform": "darwin",
+    "architecture": "x64",
+    "macOS": "13.7.6",
+    "backend": "CPU",
+    "language": "auto",
+    "repetitions": 2,
+    "sampleCount": 36,
+    "strataCounts": {
+      "zh": 12,
+      "en": 12,
+      "mixed": 12
+    },
+    "speakersPerStratum": 2,
+    "clipsPerSpeakerPerStratum": 6,
+    "sampleSelection": "SHA-256 order by test row id; 6 per speaker within each language stratum"
+  },
+  "results": {
+    "baseline": {
+      "weightedCer": 0.4935370152761457,
+      "exactMatchRate": 0.08333333333333333,
+      "corpusWallMs": 73394.32609350003,
+      "rtf": 0.6729685269457513,
+      "resourceSubset": {
+        "coveragePerRep": "30/36",
+        "meanCpuTimeMs": 282115.15650000004,
+        "meanInferenceWallMs": 68543.520098,
+        "meanCoreEquivalentUtilizationPercent": 411.58457645645274
+      }
+    },
+    "prompted": {
+      "weightedCer": 0.5029377203290247,
+      "exactMatchRate": 0.05555555555555555,
+      "corpusWallMs": 79190.02012300002,
+      "rtf": 0.7261105050966523,
+      "resourceSubset": {
+        "coveragePerRep": "30/36",
+        "meanCpuTimeMs": 304137.098,
+        "meanInferenceWallMs": 74471.8379025,
+        "meanCoreEquivalentUtilizationPercent": 408.39146096025195
+      }
+    },
+    "weightedCerDelta": 0.009400705052879044,
+    "rtfRelativeChange": 0.07896651332579308,
+    "byLanguageStratum": {
+      "zh": {
+        "clips": 12,
+        "baselineCer": 0.5407407407407407,
+        "promptedCer": 0.5777777777777777,
+        "absoluteDelta": 0.03703703703703698
+      },
+      "en": {
+        "clips": 12,
+        "baselineCer": 0.275974025974026,
+        "promptedCer": 0.2532467532467532,
+        "absoluteDelta": -0.022727272727272763
+      },
+      "mixed": {
+        "clips": 12,
+        "baselineCer": 0.6421568627450981,
+        "promptedCer": 0.6666666666666666,
+        "absoluteDelta": 0.02450980392156854
+      }
+    }
+  },
+  "termScan": {
+    "testReferencesScanned": 1315,
+    "perTermHits": {
+      "海鲜": 0,
+      "sea food": 0
+    },
+    "unionHits": 0,
+    "precision": null,
+    "recall": null
+  },
+  "metal": {
+    "attempted": true,
+    "successfulRows": 0,
+    "reason": "No GPU found on this Intel Mac; no GPU timing/utilization is available."
+  },
+  "limitations": [
+    "Exploratory conversational code-switching proxy only; not meeting acceptance or Taiwan Mandarin evidence.",
+    "The prompt terms occur zero times in the entire pinned test split, so this run cannot measure target-term recall or precision.",
+    "CPU resource metrics cover 30 of 36 clips per repetition only; complete per-repetition resource summaries are unavailable and both benchmark commands exit nonzero for incomplete telemetry. The resourceSubset values are partial and must not be compared as full-sample resource totals.",
+    "Metal was attempted but had zero successful rows on the physical Intel Mac; no GPU metrics are available.",
+    "No energy was measured or inferred.",
+    "Raw audio, references, hypotheses, and per-clip outputs are intentionally omitted."
+  ]
+}
