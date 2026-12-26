@@ -55,6 +55,7 @@ test('held-out terminology scoring deduplicates normalized glossary entries and 
       source: 'project glossary frozen before evaluation',
       predeclaredAt: '2026-01-01T00:00:00.000Z',
     },
+    split:'test',
     records: [{
       id: 'meeting-test-001', split: 'test',
       referenceText: 'Flowmeet AI meeting. AI',
@@ -87,6 +88,7 @@ test('held-out terminology scorer reports occurrence metrics by zh, en, and mixe
       terms: ['Flowmeet'], source: 'project glossary frozen before evaluation',
       predeclaredAt: '2026-01-01T00:00:00.000Z',
     },
+    split:'test',
     records: [
       { id:'zh', split:'test', languageStratum:'zh', referenceText:'Flowmeet', hypothesisText:'Flowmeet' },
       { id:'en', split:'test', languageStratum:'en', referenceText:'Flowmeet', hypothesisText:'' },
@@ -99,6 +101,7 @@ test('held-out terminology scorer reports occurrence metrics by zh, en, and mixe
   assert.equal(result.byLanguageStratum.mixed.precision, 0.5);
   assert.throws(() => scoreHeldOutTerminology({
     glossary:{ terms:['Flowmeet'], source:'frozen', predeclaredAt:'2026-01-01T00:00:00Z' },
+    split:'test',
     records:[{ id:'bad', split:'test', languageStratum:'fr', referenceText:'Flowmeet', hypothesisText:'Flowmeet' }],
   }), /languageStratum must be zh, en, or mixed/);
 });
@@ -111,7 +114,7 @@ test('paired prompt comparison verifies identical held-out records and reports C
   const baselineRecords = [
     { id:'zh-1', split:'test', languageStratum:'zh', audioSha256:'a'.repeat(64), referenceText:'Flowmeet', hypothesisText:'' },
     { id:'en-1', split:'test', languageStratum:'en', audioSha256:'b'.repeat(64), referenceText:'OpenAI', hypothesisText:'OpenAI' },
-    { id:'mixed-1', split:'heldout', languageStratum:'mixed', audioSha256:'c'.repeat(64), referenceText:'Flowmeet OpenAI', hypothesisText:'Flowmeet' },
+    { id:'mixed-1', split:'test', languageStratum:'mixed', audioSha256:'c'.repeat(64), referenceText:'Flowmeet OpenAI', hypothesisText:'Flowmeet' },
   ];
   const promptedRecords = [
     { ...baselineRecords[0], hypothesisText:'Flowmeet' },
@@ -149,6 +152,11 @@ test('paired prompt comparison rejects changed audio, references, strata, and re
   assert.throws(() => scorePairedPromptComparison({
     glossary, baselineRecords, promptedRecords:[],
   }), /record counts must match/);
+  assert.throws(() => scorePairedPromptComparison({
+    glossary,
+    baselineRecords:[...baselineRecords, { ...baselineRecords[0], id:'other', split:'heldout' }],
+    promptedRecords:[...baselineRecords, { ...baselineRecords[0], id:'other', split:'heldout' }],
+  }), /requested common split test/);
 });
 
 test('held-out terminology scoring rejects non-held-out records and a glossary frozen after scoring starts', () => {
@@ -157,10 +165,23 @@ test('held-out terminology scoring rejects non-held-out records and a glossary f
   };
   const record = { id: 'one', split: 'test', referenceText: 'Flowmeet', hypothesisText: '' };
   assert.throws(() => scoreHeldOutTerminology({
-    glossary, records: [{ ...record, split: 'train' }],
+    glossary, split:'test', records: [{ ...record, split: 'train' }],
+  }), /split must match requested split test/);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary, split:'heldout', records:[record],
+  }), /split must match requested split heldout/);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary, split:'test', records:[{ ...record, split:'heldout' }],
+  }), /split must match requested split test/);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary, split:'test', records:[record, { ...record, id:'two', split:'heldout' }],
+  }), /split must match requested split test/);
+  assert.throws(() => scoreHeldOutTerminology({
+    glossary, records:[record],
   }), /split must be test or heldout/);
   assert.throws(() => scoreHeldOutTerminology({
     glossary: { ...glossary, predeclaredAt: '2999-01-03T00:00:00Z' },
+    split:'test',
     records: [record],
   }), /frozen before held-out scoring/);
 });
@@ -170,6 +191,7 @@ test('held-out terminology scoring reports zero F1 for false positives without r
     glossary: {
       terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
     },
+    split:'heldout',
     records: [{ id: 'one', split: 'heldout', referenceText: '一般詞句', hypothesisText: 'Flowmeet' }],
   });
   assert.equal(result.totals.referenceOccurrences, 0);
@@ -185,6 +207,7 @@ test('held-out terminology F1 is zero when glossary terms are missed entirely', 
     glossary: {
       terms: ['Flowmeet'], source: 'frozen glossary', predeclaredAt: '2026-01-01T00:00:00Z',
     },
+    split:'test',
     records: [{ id: 'one', split: 'test', referenceText: 'Flowmeet', hypothesisText: '' }],
   });
   assert.equal(result.totals.precision, null);
