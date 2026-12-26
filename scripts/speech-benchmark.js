@@ -97,7 +97,7 @@ function f1Score(truePositive, falsePositive, falseNegative) {
  * This measures literal normalized term occurrence only. It cannot prove that
  * a person did not inspect held-out references before freezing the glossary.
  */
-function scoreHeldOutTerminology({ glossary, records } = {}) {
+function scoreHeldOutTerminology({ glossary, records, split } = {}) {
   if (!glossary || typeof glossary !== 'object' || Array.isArray(glossary)) {
     throw new TypeError('glossary must be an object with terms and predeclaredAt');
   }
@@ -110,6 +110,9 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
   }
   if (!Array.isArray(records) || records.length === 0) {
     throw new TypeError('records must be a non-empty held-out array');
+  }
+  if (!['test', 'heldout'].includes(split)) {
+    throw new TypeError('split must be test or heldout and must match every scored record');
   }
 
   if (typeof glossary.predeclaredAt !== 'string') {
@@ -143,8 +146,8 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
     if (typeof record.id !== 'string' || !record.id.trim()) throw new TypeError(`${at}.id is required`);
     if (recordIds.has(record.id)) throw new TypeError(`${at}: duplicate id ${record.id}`);
     recordIds.add(record.id);
-    if (!['test', 'heldout'].includes(record.split)) {
-      throw new TypeError(`${at}.split must be test or heldout; training and validation rows are not scored`);
+    if (record.split !== split) {
+      throw new TypeError(`${at}.split must match requested split ${split}; training, validation, and mixed-split rows are not scored`);
     }
     if (record.languageStratum !== undefined && !LANGUAGE_STRATA.has(record.languageStratum)) {
       throw new TypeError(`${at}.languageStratum must be zh, en, or mixed`);
@@ -242,7 +245,7 @@ function scoreHeldOutTerminology({ glossary, records } = {}) {
   return {
     measurement: 'literal normalized glossary occurrence scoring; this does not establish that prompting improved recognition',
     leakageControls: {
-      declaredSplit: 'test or heldout only',
+      declaredSplit: split,
       recordsScored: scoredRecords.length,
       glossarySource: glossary.source.trim(),
       glossaryPredeclaredAt: new Date(frozenAtMs).toISOString(),
@@ -281,6 +284,10 @@ function scorePairedPromptComparison({ glossary, baselineRecords, promptedRecord
     throw new RangeError('baseline and prompted record counts must match');
   }
   if (baselineRecords.length === 0) throw new TypeError('baselineRecords and promptedRecords must be non-empty arrays');
+  const split = baselineRecords[0]?.split;
+  if (!['test', 'heldout'].includes(split)) {
+    throw new TypeError('paired records must declare one common test or heldout split');
+  }
   const promptedById = new Map();
   for (const [index, record] of promptedRecords.entries()) {
     if (!record || typeof record.id !== 'string' || !record.id.trim()) {
@@ -300,8 +307,8 @@ function scorePairedPromptComparison({ glossary, baselineRecords, promptedRecord
         || baseline.languageStratum !== prompted.languageStratum) {
       throw new Error(`paired record ${baseline.id} has mismatched or invalid language strata`);
     }
-    if (!['test', 'heldout'].includes(baseline.split) || baseline.split !== prompted.split) {
-      throw new Error(`paired record ${baseline.id} has mismatched or invalid held-out split`);
+    if (baseline.split !== split || prompted.split !== split) {
+      throw new Error(`paired record ${baseline.id} does not match the requested common split ${split}`);
     }
     if (typeof baseline.audioSha256 !== 'string' || !/^[a-f\d]{64}$/i.test(baseline.audioSha256)
         || baseline.audioSha256.toLowerCase() !== String(prompted.audioSha256 || '').toLowerCase()) {
@@ -339,8 +346,8 @@ function scorePairedPromptComparison({ glossary, baselineRecords, promptedRecord
       perRecordCerDelta: summarizeRuns(deltas),
     };
   };
-  const baselineScore = scoreHeldOutTerminology({ glossary, records: baselineRecords });
-  const promptedScore = scoreHeldOutTerminology({ glossary, records: promptedRecords });
+  const baselineScore = scoreHeldOutTerminology({ glossary, records: baselineRecords, split });
+  const promptedScore = scoreHeldOutTerminology({ glossary, records: promptedRecords, split });
   const byLanguageStratum = {};
   for (const languageStratum of LANGUAGE_STRATA) {
     const rows = pairedRows.filter(record => record.languageStratum === languageStratum);
