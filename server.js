@@ -479,7 +479,17 @@ function staticFile(req, res, pathname) {
 }
 
 async function handle(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const expectedHost = `127.0.0.1:${boundPort()}`;
+  if (req.headers.host !== expectedHost) {
+    send(res, 403, { error: { code: 'invalid_local_host', message: 'The local service only accepts its bound loopback host.' } });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${expectedHost}`) {
+    send(res, 403, { error: { code: 'invalid_local_origin', message: 'The request origin is not the Flowmeet local app.' } });
+    return;
+  }
+  const url = new URL(req.url, `http://${expectedHost}`);
   if (await companionRequestBlocked(req, res, url)) return;
   const method = req.method || 'GET';
   const p = url.pathname;
@@ -614,6 +624,7 @@ async function handle(req, res) {
     const title = body.title === undefined ? old.title : requireText(body.title, 'Meeting title', 160);
     const status = body.status === undefined ? old.status : body.status;
     if (!['scheduled','live','review','completed'].includes(status)) fail(400, 'Meeting status is invalid.', 'invalid_status');
+    if (old.status === 'completed' && status !== 'completed') fail(409, 'Completed meetings cannot be reopened.', 'meeting_completed');
     const endsAt = status === 'completed' ? (old.ends_at || now()) : status === 'live' ? null : old.ends_at;
     db.prepare('UPDATE meetings SET title=?,status=?,ends_at=?,updated_at=? WHERE id=?').run(title, status, endsAt, now(), meetingId);
     return success(res, { meeting: mapMeeting(meetingById(meetingId)) });
@@ -622,6 +633,7 @@ async function handle(req, res) {
   if (method === 'POST' && match) {
     const meetingId = decodeURIComponent(match[1]);
     const meeting = meetingById(meetingId);
+    if (meeting.status === 'completed') fail(409, 'Completed meetings cannot be finished again.', 'meeting_completed');
     await recoverRecordingChunks(meetingId);
     db.prepare("UPDATE meetings SET status='review',ends_at=?,updated_at=? WHERE id=?").run(now(), now(), meetingId);
     return success(res, { meeting: mapMeeting(meetingById(meetingId)) });
@@ -768,6 +780,7 @@ async function handle(req, res) {
   if (method === 'PATCH' && match) {
     const segmentId = decodeURIComponent(match[1]), old = db.prepare('SELECT * FROM transcript_segments WHERE id=?').get(segmentId);
     if (!old) fail(404, 'Transcript segment not found.', 'not_found');
+    if (meetingById(old.meeting_id).status === 'completed') fail(409, 'Completed meetings cannot be changed.', 'meeting_completed');
     const body = await readJSON(req), text = requireText(body.text, 'Transcript text', 20000), speaker = optionalText(body.speaker, 120) || '未標記';
     const stamp = now();
     db.exec('BEGIN IMMEDIATE');
@@ -943,8 +956,9 @@ async function handle(req, res) {
     fs.createReadStream(audioPath).pipe(res);
     return;
   }
-  if (match && method === 'GET') {
-    const meetingId = decodeURIComponent(match[1]), meeting = meetingById(meetingId);
+  const legacyMeetingAudioMatch = routeMatch(url, /^\/api\/meetings\/([^/]+)\/audio$/);
+  if (legacyMeetingAudioMatch && method === 'GET') {
+    const meetingId = decodeURIComponent(legacyMeetingAudioMatch[1]), meeting = meetingById(meetingId);
     if (!meeting.audio_path) fail(404, 'No saved recording for this meeting.', 'not_found');
     const audioPath = path.resolve(dataDir, meeting.audio_path);
     if (!audioPath.startsWith(`${path.join(dataDir, 'audio')}${path.sep}`)) fail(500, 'Stored audio path is invalid.', 'storage_error');

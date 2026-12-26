@@ -95,15 +95,15 @@
   const audioExtension = (type) => ({'audio/webm':'webm','audio/ogg':'ogg','audio/mp4':'m4a','audio/mpeg':'mp3','audio/wav':'wav','audio/x-wav':'wav'}[String(type||'').split(';')[0].toLowerCase()]||'audio');
   const safeFileName = (value) => String(value||'會議錄音').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').trim().slice(0,100)||'會議錄音';
   function isUnassignedSpeaker(value) { return !String(value||'').trim() || ['未標記','未標示','未分辨','未知發言者'].includes(String(value).trim()); }
-  function transcriptSegmentMarkup(segment) {
+  function transcriptSegmentMarkup(segment, editable = true) {
     const speaker=String(segment.speaker||'').trim();
     const speakerMarkup=isUnassignedSpeaker(speaker)?'':`<strong class="transcript-speaker">${escapeHtml(speaker)}</strong>`;
     const candidateBadge=segment.transcriptionSource==='manual-candidate'?'<span class="transcript-source-badge">候選文字・人工採用</span>':'';
     const hasSavedSource=Boolean(segment.recordingId&&state.meeting?.recordings?.some((recording)=>recording.id===segment.recordingId));
-    const rerunButton=segment.id&&hasSavedSource?`<button type="button" class="transcript-edit-button" data-action="rerun-transcript-segment" data-id="${escapeHtml(segment.id)}" aria-label="針對此片段建立重辨識候選" ${state.transcriptionBusy?'disabled':''}>重辨識此段</button>`:'';
+    const rerunButton=editable&&segment.id&&hasSavedSource?`<button type="button" class="transcript-edit-button" data-action="rerun-transcript-segment" data-id="${escapeHtml(segment.id)}" aria-label="針對此片段建立重辨識候選" ${state.transcriptionBusy?'disabled':''}>重辨識此段</button>`:'';
     const revisions=Array.isArray(segment.revisions)?segment.revisions:[];
     const history=revisions.length?`<details class="transcript-revision-history"><summary>版本紀錄（${revisions.length}）</summary><ol>${revisions.map((revision)=>`<li><time>${escapeHtml(dateTime(revision.archivedAt))}</time><p>${escapeHtml(revision.text)}</p>${!isUnassignedSpeaker(revision.speaker)?`<span>${escapeHtml(revision.speaker)}</span>`:''}</li>`).join('')}</ol></details>`:'';
-    return `<article class="transcript-segment" data-timestamp="${Number(segment.timestampMs)||0}"><span class="transcript-time">${durationText(Number(segment.timestampMs)||0)}</span><div class="transcript-segment-content"><div class="transcript-segment-view"><div class="transcript-segment-line">${candidateBadge}${speakerMarkup}<p class="transcript-text">${escapeHtml(segment.text)}</p></div>${rerunButton}${segment.id?`<button type="button" class="transcript-edit-button" data-action="edit-transcript-segment" data-id="${escapeHtml(segment.id)}">編輯</button>`:''}</div>${history}${segment.id?`<form class="transcript-edit-form" data-form="edit-transcript-segment" data-id="${escapeHtml(segment.id)}" hidden><textarea name="text" aria-label="修正逐字稿內容" rows="2" required>${escapeHtml(segment.text)}</textarea><div class="transcript-edit-actions"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）" value="${escapeHtml(isUnassignedSpeaker(speaker)?'':speaker)}"><button class="button button-secondary button-small">儲存修正</button><button type="button" class="button button-quiet button-small" data-action="cancel-transcript-edit">取消</button></div></form>`:''}</div></article>`;
+    return `<article class="transcript-segment" data-timestamp="${Number(segment.timestampMs)||0}"><span class="transcript-time">${durationText(Number(segment.timestampMs)||0)}</span><div class="transcript-segment-content"><div class="transcript-segment-view"><div class="transcript-segment-line">${candidateBadge}${speakerMarkup}<p class="transcript-text">${escapeHtml(segment.text)}</p></div>${rerunButton}${editable&&segment.id?`<button type="button" class="transcript-edit-button" data-action="edit-transcript-segment" data-id="${escapeHtml(segment.id)}">編輯</button>`:''}</div>${history}${editable&&segment.id?`<form class="transcript-edit-form" data-form="edit-transcript-segment" data-id="${escapeHtml(segment.id)}" hidden><textarea name="text" aria-label="修正逐字稿內容" rows="2" required>${escapeHtml(segment.text)}</textarea><div class="transcript-edit-actions"><input name="speaker" aria-label="發言者" placeholder="發言者（選填）" value="${escapeHtml(isUnassignedSpeaker(speaker)?'':speaker)}"><button class="button button-secondary button-small">儲存修正</button><button type="button" class="button button-quiet button-small" data-action="cancel-transcript-edit">取消</button></div></form>`:''}</div></article>`;
   }
   function fitTranscriptViewport() {
     const panel=$('#transcript-scroll');
@@ -180,7 +180,7 @@
     return { page:'home' };
   };
 
-  const pagesMode = location.hostname.endsWith('github.io');
+  const pagesMode = location.protocol === 'https:' || location.hostname.endsWith('github.io');
   const browserAudioUrls = new Map();
   let idbPromise, recordingDbPromise, ignoreNextHashChange=false;
   const PENDING_CHUNK_WARNING_BYTES = 200 * 1024 * 1024;
@@ -634,7 +634,8 @@
     if(!pagesMode||!file)return;
     let payload;
     try{payload=JSON.parse(await file.text());}catch{throw new Error('備份檔不是有效的 JSON。');}
-    if(payload?.format!=='meetroom-backup'||payload.version!==1||!payload.data)throw new Error('這不是支援的會議工作台備份檔。');
+    if(typeof window.FlowmeetBackupValidation?.validateBackupPayload!=='function')throw new Error('備份驗證模組尚未載入，請重新載入頁面後再試。');
+    window.FlowmeetBackupValidation.validateBackupPayload(payload);
     const names=['projects','meetings','segments','captures','tasks'];
     for(const name of names)if(!Array.isArray(payload.data[name]))throw new Error(`備份缺少 ${name} 資料。`);
     if((Array.isArray(payload.audio)&&payload.audio.length)||(Array.isArray(payload.recordingChunks)&&payload.recordingChunks.length))throw new Error('此備份含舊式內嵌錄音格式，無法以目前的 ZIP 匯出格式還原。');
@@ -743,7 +744,7 @@
     const actions = (m.status==='scheduled' ? button('start-recording','● 開始錄音',true)+button('finish-text-meeting','以文字記錄完成') : m.status==='live' ? saveFailed ? button('retry-save-recording','重試保存此段',true)+button('finish-meeting','保存後結束會議') : interrupted ? button('recover-recording',interruptedCount?'保存已錄片段並進入整理':'錄音中斷，進入會後整理',true) : recorderPaused ? button('resume-recording','▶ 繼續錄音',true)+button('finish-meeting','保存片段並結束會議') : recorderActive ? button('pause-recording','Ⅱ 暫停錄音')+button('save-recording-segment','保存此段，稍後續錄')+button('finish-meeting','結束會議並保存') : canContinue ? button('continue-recording','● 開始下一段錄音',true)+button('finish-meeting','結束會議') : '' : m.status==='review' ? button('start-recording','＋ 新增錄音',true)+button('complete-meeting','完成整理',false,pending.length?'disabled':'') : m.status==='completed' ? button('start-recording','＋ 新增錄音',true) : '') + button('export-meeting','↓ 匯出會議');
     const recordState = saveFailed ? '錄音尚未保存' : recorderPaused ? '錄音已暫停' : interrupted ? '錄音已中斷' : recorderActive ? '錄音進行中' : canContinue ? '等待下一段錄音' : m.status==='live' ? '會議進行中' : m.status==='review' ? '會後整理' : m.status==='completed' ? '已完成' : '準備開始';
     const hasUnassignedSpeaker=m.segments.some((seg)=>isUnassignedSpeaker(seg.speaker));
-    const segmentMarkup = m.segments.map((seg)=>transcriptSegmentMarkup(seg)).join('');
+    const segmentMarkup = m.segments.map((seg)=>transcriptSegmentMarkup(seg,m.status!=='completed')).join('');
     const savedRecordings=m.recordings?.length?m.recordings:(m.audio?[m.audio]:[]);
     const recordingsMarkup = savedRecordings.map((item,index)=>{const filename=`${safeFileName(m.title)}-錄音${String(index+1).padStart(2,'0')}.${audioExtension(item.type)}`;return `<div class="recording-item"><span>錄音 ${index+1} · ${durationText(item.durationMs||0)} · ${(item.bytes/1024/1024).toFixed(1)} MB</span><span class="recording-actions"><a class="text-link" href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">播放 ↗</a><a class="text-link" href="${escapeHtml(item.url)}" download="${escapeHtml(filename)}" aria-label="下載錄音 ${index+1}">下載 ↓</a><button type="button" class="text-link" data-action="rerun-recording-candidate" data-recording-id="${escapeHtml(item.id)}" ${state.transcriptionBusy?'disabled':''}>重辨識候選</button></span></div>`;}).join('');
     const candidateMarkup=(m.transcriptionCandidates||[]).length?`<details class="transcription-candidate-list"><summary>重辨識候選（${m.transcriptionCandidates.length}）</summary><p>候選不會覆蓋原逐字稿，也不會自動配對片段。請逐行比對；採用會新增一行並保留原片段。片段重辨識由使用者選取，不代表模型信心判定。</p>${m.transcriptionCandidates.map((candidate,index)=>`<details class="transcription-candidate"><summary>候選 ${index+1} · 錄音 ${escapeHtml(savedRecordings.findIndex((item)=>item.id===candidate.recordingId)+1||'未知')}${candidate.sourceSegmentId?' · 指定片段重辨識':''} · ${escapeHtml(dateTime(candidate.createdAt))}</summary><ol>${candidate.segments.map((segment,segmentIndex)=>`<li><time>${escapeHtml(durationText(segment.timestampMs||0))}</time><span>${escapeHtml(segment.text)}</span>${segment.adoptedSegmentId?'<small>已加入逐字稿（人工採用）</small>':`<button type="button" class="text-link" data-action="adopt-transcript-candidate" data-candidate-id="${escapeHtml(candidate.id)}" data-segment-index="${segmentIndex}">加入逐字稿</button>`}</li>`).join('')}</ol></details>`).join('')}</details>`:'';
@@ -821,8 +822,32 @@
   }
   async function navigateTo(hash) {
     const destination=hash.startsWith('#')?hash:`#${hash}`;
+    if(state.meeting?.status==='live') {
+      const liveMeetingId=state.meeting.id;
+      const allowNavigation=window.FlowmeetMeetingNavigationGuard?.allowLiveMeetingNavigation;
+      if(typeof allowNavigation!=='function')throw new Error('錄音導覽保護模組尚未載入，請重新載入頁面後再試。');
+      const allowed=await allowNavigation({
+        meetingId:liveMeetingId,
+        status:state.meeting.status,
+        destinationHash:destination,
+        confirmLeave:()=>confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？'),
+        finish:finishMeeting,
+        isSaved:()=>{
+          const savedMeeting=state.data?.meetings.find((meeting)=>meeting.id===liveMeetingId);
+          return !state.recorder&&!state.pendingAudio&&!state.chunks.length&&!state.chunkSaveError&&savedMeeting&&savedMeeting.status!=='live';
+        },
+      });
+      if(!allowed) {
+        toast('錄音尚未成功保存，請留在會議工作區並重試保存。',true);
+        const liveHash=`#meeting/${liveMeetingId}`;
+        if(location.hash!==liveHash){ignoreNextHashChange=true;location.hash=liveHash;}
+        await render();
+        return false;
+      }
+    }
     if(location.hash!==destination){ignoreNextHashChange=true;location.hash=destination;}
     await render();
+    return true;
   }
   function openModal(title, subtitle, content, submitLabel = '儲存', kind = '') {
     modalRoot.innerHTML = `<div class="modal-backdrop" data-action="close-modal"><section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title"><header class="modal-head"><div><h2 id="modal-title">${title}</h2><p>${subtitle}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="關閉">×</button></header><form data-form="modal" data-modal-kind="${kind}"><div class="modal-body">${content}</div><footer class="modal-footer"><button type="button" class="button button-secondary" data-action="close-modal">取消</button><button type="submit" class="button button-primary">${submitLabel}</button></footer></form></section></div>`;
@@ -1296,20 +1321,21 @@
     if(action==='delete-project') {
       const item=project(id)||project(state.route?.id);if(!item)throw new Error('找不到這個專案。');
       if(!confirm(`確定刪除「${item.name}」？這會一併永久刪除其中的會議、錄音、逐字稿與工作，無法復原。請先匯出備份。`))return;
+      if(state.meeting?.status==='live'&&!await navigateTo('#home'))return;
       const meetings=(state.data?.meetings||[]).filter((meeting)=>meeting.projectId===item.id),meetingIds=meetings.map((meeting)=>meeting.id);
       stopLiveTranscriptionWorker();
       try{await api(`/api/projects/${item.id}`,{method:'DELETE'});await clearAsrWindows(meetingIds);}
       catch(error){void resumePendingAsr();throw error;}
       state.liveSegmentCache.clear();
       for(const meeting of meetings){for(const recording of meeting.recordings||[])replaceAudioObjectURL(recording.id);if(meeting.audio?.id)replaceAudioObjectURL(meeting.audio.id);localStorage.removeItem(transcriptionMarkerKey(meeting.id));}
-      modalRoot.innerHTML='';state.data=null;state.meeting=null;location.hash='#home';await render();void resumePendingAsr();toast('專案及其會議、錄音與工作已刪除。');return;
+      modalRoot.innerHTML='';state.data=null;state.meeting=null;await navigateTo('#home');void resumePendingAsr();toast('專案及其會議、錄音與工作已刪除。');return;
     }
     if(action==='set-task-filter') { const scope=target.dataset.scope, filter=target.dataset.filter; if(['all','todo','in_progress','done'].includes(filter)&&['work','projectWork'].includes(scope)){state.filters[scope]=filter;await render();} return; }
     if(action==='set-work-sort') { const key=target.dataset.sort;if(['title','project','assignee','status','dueDate'].includes(key)){if(state.workTable.sortKey===key)state.workTable.sortDirection=state.workTable.sortDirection==='asc'?'desc':'asc';else{state.workTable.sortKey=key;state.workTable.sortDirection='asc';}await render();}return; }
     if(action==='new-meeting') return newMeetingModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
     if(action==='new-task') return newTaskModal(target.dataset.projectId || (state.route?.page==='project'?state.route.id:''));
     if(action==='open-project') { await navigateTo(`#project/${id}`); return; }
-    if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); await navigateTo(`#meeting/${id}`); return; }
+    if(action==='open-meeting') { if(target.dataset.at) sessionStorage.setItem('meeting-jump-at',target.dataset.at); const opened=await navigateTo(`#meeting/${id}`);if(!opened&&target.dataset.at)sessionStorage.removeItem('meeting-jump-at');return; }
     if(action==='edit-transcript-segment') { const row=target.closest('.transcript-segment');if(!row)return;$('.transcript-segment-view',row).hidden=true;const form=$('.transcript-edit-form',row);form.hidden=false;$('textarea[name="text"]',form)?.focus();return; }
     if(action==='cancel-transcript-edit') { const row=target.closest('.transcript-segment');if(!row)return;$('.transcript-edit-form',row).hidden=true;$('.transcript-segment-view',row).hidden=false;return; }
     if(action==='start-recording') { await beginMeeting(); return; }
@@ -1329,17 +1355,19 @@
     if(action==='toggle-task') { const task=state.data.tasks.find((t)=>t.id===id); const status=task.status==='done'?'todo':'done'; await api(`/api/tasks/${id}`,{method:'PATCH',body:json({status})}); state.data=null; await render(); return; }
   }
   document.addEventListener('click', async (event) => {
-    const target=event.target.closest('[data-action]'); if(!target) return;
-    // The backdrop is an ancestor of every modal control. Don't treat clicks
-    // inside the dialog (including submit buttons) as backdrop clicks.
-    if(target.dataset.action==='close-modal' && target.classList.contains('modal-backdrop') && event.target.closest('.modal-card')) return;
-    if(target.tagName==='A' && target.hasAttribute('href')) {
-      $('.sidebar').classList.remove('is-open');
-      if(state.meeting?.status==='live' && target.hash!==`#meeting/${state.meeting.id}`) { event.preventDefault(); if(confirm('會議錄音仍在進行。要結束並保存錄音後離開嗎？')) { const destination=target.hash; await finishMeeting(); if(!state.pendingAudio&&!state.chunks.length)location.hash=destination; } }
+    const anchor=event.target.closest('a[href^="#"]');
+    if(anchor) {
+      event.preventDefault();
+      $('.sidebar')?.classList.remove('is-open');
+      try { await navigateTo(anchor.hash); } catch(error) { toast(error.message,true); }
       return;
     }
+    const actionTarget=event.target.closest('[data-action]'); if(!actionTarget) return;
+    // The backdrop is an ancestor of every modal control. Don't treat clicks
+    // inside the dialog (including submit buttons) as backdrop clicks.
+    if(actionTarget.dataset.action==='close-modal' && actionTarget.classList.contains('modal-backdrop') && event.target.closest('.modal-card')) return;
     event.preventDefault();
-    try { await handleAction(target.dataset.action,target); } catch(error) { toast(error.message,true); }
+    try { await handleAction(actionTarget.dataset.action,actionTarget); } catch(error) { toast(error.message,true); }
   });
   document.addEventListener('keydown',(event)=>{ if(event.target.matches('.manual-transcript textarea')&&event.key==='Enter'&&!event.shiftKey&&!event.isComposing&&event.keyCode!==229){event.preventDefault();event.target.form?.requestSubmit();return;} if((event.key==='Enter'||event.key===' ') && event.target.matches('[role="button"][data-action]')) { event.preventDefault(); event.target.click(); } if(event.key==='Escape') modalRoot.innerHTML=''; });
   document.addEventListener('change', async (event)=>{
@@ -1356,9 +1384,9 @@
     try {
       if(form.dataset.form==='modal') {
         const kind=form.dataset.modalKind;
-        if(kind==='project') { const result=await api('/api/projects',{method:'POST',body:json({name:data.name,description:data.description})}); modalRoot.innerHTML=''; await refresh(); location.hash=`#project/${result.project.id}`; toast('專案已建立'); return; }
+        if(kind==='project') { const result=await api('/api/projects',{method:'POST',body:json({name:data.name,description:data.description})}); modalRoot.innerHTML=''; await refresh(); await navigateTo(`#project/${result.project.id}`); toast('專案已建立'); return; }
         if(kind==='project-edit') { await api(`/api/projects/${data.projectId}`,{method:'PATCH',body:json({name:data.name,description:data.description,status:data.status})});modalRoot.innerHTML='';state.data=null;await render();toast('專案已更新');return; }
-        if(kind==='meeting') { const result=await api('/api/meetings',{method:'POST',body:json({projectId:data.projectId,title:data.title,agenda:data.agenda,participants:data.participants.split(/[，,\n]/).map((x)=>x.trim()).filter(Boolean)})}); modalRoot.innerHTML=''; await refresh(); location.hash=`#meeting/${result.meeting.id}`; toast('會議已建立'); return; }
+        if(kind==='meeting') { const result=await api('/api/meetings',{method:'POST',body:json({projectId:data.projectId,title:data.title,agenda:data.agenda,participants:data.participants.split(/[，,\n]/).map((x)=>x.trim()).filter(Boolean)})}); modalRoot.innerHTML=''; await refresh(); await navigateTo(`#meeting/${result.meeting.id}`); toast('會議已建立'); return; }
         if(kind==='task') { await api('/api/tasks',{method:'POST',body:json({projectId:data.projectId,title:data.title,description:data.description,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('工作已加入專案'); return; }
         if(kind==='task-edit') { await api(`/api/tasks/${data.taskId}`,{method:'PATCH',body:json({title:data.title,assignee:data.assignee,dueDate:data.dueDate || null,status:data.status})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('工作已更新'); return; }
         if(kind==='capture') { await api(`/api/captures/${data.captureId}`,{method:'PATCH',body:json({text:data.text,assignee:data.assignee,dueDate:data.dueDate || null})}); modalRoot.innerHTML=''; state.data=null; await render(); toast('結論已更新'); return; }
@@ -1368,7 +1396,7 @@
       if(form.dataset.form==='edit-transcript-segment') { await api(`/api/segments/${encodeURIComponent(form.dataset.id)}`,{method:'PATCH',body:json({text:data.text,speaker:data.speaker})}); state.data=null; await render(); toast('逐字稿修正已儲存'); return; }
     } catch(error) { toast(error.message,true); }
   });
-  window.addEventListener('hashchange',()=>{ if(ignoreNextHashChange){ignoreNextHashChange=false;return;} void render(); });
+  window.addEventListener('hashchange',()=>{ if(ignoreNextHashChange){ignoreNextHashChange=false;return;} void navigateTo(location.hash).catch((error)=>toast(error.message,true)); });
   render();
   void api('/api/speech/capabilities').then(({speech})=>{state.nativeWhisperAvailable=!!speech?.engines?.whisperNative?.available;state.nativeLiveStreamingAvailable=!!speech?.engines?.whisperNative?.liveStreaming?.available;if(state.route?.page==='meeting')renderMeeting(state.route);}).catch(()=>{});
   void resumePendingAsr();
