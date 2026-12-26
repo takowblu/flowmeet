@@ -39,7 +39,7 @@ function readJson(filename, label) {
   catch (error) { throw new Error(`${label} is not valid readable JSON: ${error.message}`); }
 }
 
-function validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, glossary, languageStratum) {
+function validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, glossary, languageStratum, split) {
   if (!baseline || !prompted || !manifest || !glossary) throw new TypeError('all run, manifest, and glossary inputs must be JSON objects');
   if (baseline.engine?.whisperCppRevision !== prompted.engine?.whisperCppRevision) throw new Error('baseline and prompted runs use different whisper.cpp revisions');
   if (baseline.model?.sha256 !== prompted.model?.sha256) throw new Error('baseline and prompted runs use different model hashes');
@@ -65,6 +65,9 @@ function validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, gl
     throw new Error('prompted run metadata does not match the frozen prompt file');
   }
   if (!Array.isArray(manifest.records) || manifest.records.length === 0) throw new TypeError('held-out manifest must contain records');
+  if (!['test', 'heldout'].includes(manifest.split) || manifest.split !== split) {
+    throw new Error(`manifest split ${manifest.split || '(missing)'} does not match requested split ${split}`);
+  }
   if (!Array.isArray(glossary.terms) || glossary.terms.length === 0
       || typeof glossary.source !== 'string' || !glossary.source.trim()
       || typeof glossary.predeclaredAt !== 'string') {
@@ -81,6 +84,9 @@ function validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, gl
         || typeof record.reference !== 'string' || !record.reference.trim()
         || typeof record.sha256 !== 'string' || !/^[a-f\d]{64}$/i.test(record.sha256)) {
       throw new TypeError('manifest records must have unique files, reference text, and audio SHA-256');
+    }
+    if (record.split !== undefined && record.split !== manifest.split) {
+      throw new Error(`manifest record ${record.file} split does not match manifest split ${manifest.split}`);
     }
     const stratum = record.languageStratum || record.language || languageStratum;
     if (!STRATA.has(stratum)) throw new Error(`manifest record ${record.file} lacks a zh/en/mixed language stratum`);
@@ -141,7 +147,7 @@ function resourceSummary(run, backend) {
 }
 
 function compareBenchmarkRuns({ baseline, prompted, manifest, glossary, promptFileBytes, backend, split, languageStratum = null }) {
-  const manifestByFile = validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, glossary, languageStratum);
+  const manifestByFile = validateSameRunInputs(baseline, prompted, manifest, promptFileBytes, glossary, languageStratum, split);
   if (!Array.isArray(baseline.rows) || !Array.isArray(prompted.rows)) throw new TypeError('benchmark runs must contain rows');
   const expectedRepetitions = Array.from({ length:baseline.method.repetitions }, (_, index) => index + 1);
   for (const [label, run] of [['baseline', baseline], ['prompted', prompted]]) {

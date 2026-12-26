@@ -71,7 +71,7 @@ test('paired CLI comparison rejects runs with different models or prompt hashes'
   const options = {
     baseline:baseline.run,
     prompted:prompted.run,
-    manifest:{ source:baseline.dataset.source, records:baseline.dataset.records.map(record => ({ ...record, languageStratum:'zh' })) },
+    manifest:{ source:baseline.dataset.source, split:'test', records:baseline.dataset.records.map(record => ({ ...record, languageStratum:'zh' })) },
     glossary:{ terms:['Flowmeet', 'OpenAI'], source:'independent project glossary', predeclaredAt:'2026-01-01T00:00:00Z' },
     promptFileBytes:prompted.promptBytes,
     backend:'cpu', split:'test',
@@ -82,4 +82,23 @@ test('paired CLI comparison rejects runs with different models or prompt hashes'
   assert.throws(() => compareBenchmarkRuns({
     ...options, promptFileBytes:Buffer.from('different glossary'),
   }), /prompted run metadata does not match/);
+});
+
+test('paired comparison rejects a manifest relabeled as held out or with mixed record splits', () => {
+  const baseline = runFixture(false);
+  const prompted = runFixture(true);
+  const options = {
+    baseline:baseline.run,
+    prompted:prompted.run,
+    manifest:{ source:baseline.dataset.source, split:'train', records:baseline.dataset.records.map(record => ({ ...record, languageStratum:'zh' })) },
+    glossary:{ terms:['Flowmeet', 'OpenAI'], source:'independent project glossary', predeclaredAt:'2026-01-01T00:00:00Z' },
+    promptFileBytes:prompted.promptBytes,
+    backend:'cpu', split:'heldout',
+  };
+  assert.throws(() => compareBenchmarkRuns(options), /manifest split train does not match requested split heldout/);
+  assert.throws(() => compareBenchmarkRuns({
+    ...options,
+    split:'test',
+    manifest:{ ...options.manifest, split:'test', records:options.manifest.records.map((record, index) => ({ ...record, split:index ? 'test' : 'dev' })) },
+  }), /record .* split does not match manifest split test/);
 });
