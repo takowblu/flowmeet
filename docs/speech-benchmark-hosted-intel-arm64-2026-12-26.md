@@ -27,3 +27,17 @@ The Apple runner identifies as **Apple M1 (Virtual)**. Both are GitHub-hosted VM
 These results do not validate bilingual meeting accuracy, Taiwan Mandarin meeting speech, or vocabulary prompt improvement. No prompt was used. The GPU percentage is a helper GPU busy-time proxy, not whole-device utilization. No energy was measured or inferred. Physical M-series validation and held-out bilingual meeting evaluation remain open.
 
 See [the sanitized aggregate JSON](speech-benchmark-hosted-intel-arm64-2026-12-26.json) for exact values. Raw audio and per-clip references are not included.
+
+
+## CI rerun (2026-12-26, run 51908581990)
+
+A later paired rerun used the same helper revision, model, 12 clips, five repetitions, language, and prompt setting. Each backend completed 60/60 clip attempts. Results are kept separate from the earlier run because hosted VM performance varies.
+
+| Runner | Backend | Median weighted CER | Exact match | Corpus wall | RTF | Helper CPU time | CPU core-equivalent utilization | CPU capacity share | Metal command-buffer time | GPU busy-time proxy |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intel Core i7-8700B (x64 VM) | CPU | 41.98% | 33.33% | 29.92 s | 0.664 | 87.21 s | 327.7% | 81.9% | 0 s | 0.00% |
+| Intel Core i7-8700B (x64 VM) | Metal | 40.74% | 33.33% | 93.48 s | 2.076 | 181.79 s | 220.2% | 55.0% | 16.11 s | 19.51% |
+| Apple M1 (Virtual, arm64 VM) | CPU | 41.98% | 33.33% | 16.73 s | 0.371 | 40.48 s | 257.1% | 85.7% | 0 s | 0.00% |
+| Apple M1 (Virtual, arm64 VM) | Metal | 40.74% | 33.33% | 62.26 s | 1.382 | 56.97 s | 134.2% | 44.7% | 14.74 s | 34.90% |
+
+In this rerun, the virtual M1 VM was faster than the hosted Intel VM on both backends, while both produced the same CER within each backend. CPU remained faster than Metal on both runners for these short clips. This is hosted-VM smoke evidence only; it does not establish physical M-series performance, meeting accuracy, or prompt benefit. GPU busy-time remains a helper proxy, not whole-device utilization. No energy was measured or inferred. See the JSON rerun record for exact medians and source metadata.
