@@ -39,6 +39,7 @@ jobs:
           APPLE_NOTARY_API_KEY_ID: ${{ secrets.APPLE_NOTARY_API_KEY_ID }}
           APPLE_NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
           APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          CONFIRM_RELEASE_BUILD: ${{ inputs.confirm_release_build }}
         run: |
           set +x
           set -eu
@@ -50,7 +51,7 @@ jobs:
             APPLE_NOTARY_API_KEY_ID \
             APPLE_NOTARY_API_ISSUER_ID \
             APPLE_NOTARY_API_KEY_P8_BASE64; do
-            eval 'value=${'"$name"'-}'
+            value="$(/usr/bin/printenv "$name" || true)"
             if [ -z "$value" ]; then
               missing="${missing}${missing:+, }$name"
             fi
@@ -60,7 +61,7 @@ jobs:
             echo "No certificate or API key was imported. Configure the names listed in docs/macos-companion-release.md." >&2
             exit 1
           fi
-          if [ '${{ inputs.confirm_release_build }}' != 'release' ]; then
+          if [ "$CONFIRM_RELEASE_BUILD" != "release" ]; then
             echo "Dispatch confirmation must be exactly release." >&2
             exit 1
           fi
@@ -76,6 +77,7 @@ jobs:
           APPLE_NOTARY_API_ISSUER_ID: ${{ secrets.APPLE_NOTARY_API_ISSUER_ID }}
           APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
           FLOWMEET_COMPANION_BUILD_DIR: ${{ runner.temp }}/flowmeet-package
+          PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           set +x
           set -eu
@@ -119,10 +121,14 @@ jobs:
             --keychain "$keychain" >/dev/null
           export FLOWMEET_CODESIGN_IDENTITY="$APPLE_DEVELOPER_IDENTITY"
           export FLOWMEET_NOTARY_PROFILE="$profile"
+          rm -f "$p12_path" "$p8_path"
+          unset APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD
+          unset APPLE_DEVELOPER_IDENTITY APPLE_NOTARY_API_KEY_ID
+          unset APPLE_NOTARY_API_ISSUER_ID APPLE_NOTARY_API_KEY_P8_BASE64
           scripts/package-macos-companion.sh
 
           app="$FLOWMEET_COMPANION_BUILD_DIR/Flowmeet.app"
-          archive="$FLOWMEET_COMPANION_BUILD_DIR/Flowmeet-${{ matrix.arch }}.zip"
+          archive="$FLOWMEET_COMPANION_BUILD_DIR/Flowmeet-$PACKAGE_ARCH.zip"
           test -d "$app"
           test -f "$archive"
           codesign --verify --deep --strict --verbose=2 "$app"
