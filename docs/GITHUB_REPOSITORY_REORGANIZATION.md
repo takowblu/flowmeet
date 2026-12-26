@@ -1,9 +1,11 @@
 # 會流 GitHub Repo 整理紀錄
 
+> Historical record of the initial repository/Pages setup. For the current source, deployment commit, browser behavior, and release readiness, see [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
+
 ## Repo 邊界
 
 - 建立專用來源 repo：<https://github.com/takowblu/flowmeet>。
-- `flowmeet/main` 是「會流」唯一原始碼主線；初始 commit 為 `060b12a`。
+- `takowblu/flowmeet` 是「會流」的原始碼 repository；初始匯入 commit 為 `060b12a`。目前功能 PR 以 `develop` 為 base；此歷史紀錄不代表現在的整合分支狀態。
 - GitHub Pages 發布到 `flowmeet/gh-pages` 根目錄，正式入口為 `https://takowblu.github.io/flowmeet/current.html`。舊 repo 不再作為預設來源或發布目標。
 - `stt_meeting_dashboard` 的 `main` 保持原狀；那個 repo 是另一個產品，旁邊的本機 clone 有大量未提交修改，本次沒有碰觸。
 
@@ -30,7 +32,7 @@ flowmeet/
 ## 部署現況與下一步
 
 - `GIT_REPO_URL` 和 `PAGES_REPOSITORY` 都指向 `takowblu/flowmeet`；`PAGES_PATH=/`。`scripts/deploy_pages.js` 讀取這些設定和 `GIT_KEY`，也可由 `PAGES_DEPLOY_TOKEN` 環境變數覆寫。
-- GitHub Actions 尚未啟用。GitHub 拒絕目前 PAT 推送 workflow，明確回報該 PAT 缺少 `workflow` scope；workflow 檔尚未提交到 repo，也沒有假裝自動部署已完成。
+- 當時 GitHub 拒絕以該 PAT 推送 Pages deployment workflow，原因是缺少 `workflow` scope。這是初始整理時的狀態；目前 repository CI 與 macOS release workflow 已使用 GitHub Actions。Pages 目前仍由本機腳本手動發布，詳見現況頁。
 - 啟用自動發布需提供具備 `workflow` scope 的 repo token，將其保存為 `flowmeet` repo 的 `PAGES_DEPLOY_TOKEN` Actions secret，再提交 Actions workflow。token 不應寫入 repo。
 
 ## 保護原則

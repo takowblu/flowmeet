@@ -1,16 +1,18 @@
 # macOS speech integration
 
+For the current public Pages behavior, companion status, and open delivery gates, see [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md). Pages uses browser Whisper; this file describes the optional same-machine Node service and whisper.cpp helper.
+
 Issue #18 defines the host capability contract. Flowmeet keeps browser Whisper as the default post-meeting transcription path and exposes an optional local whisper.cpp action when configured.
 
 `GET /api/speech/capabilities` reports host platform, CPU architecture and OS version. `speechAnalyzer` remains unavailable because there is no native bridge. `whisperNative` is available only when `FLOWMEET_WHISPER_CLI` and `FLOWMEET_WHISPER_MODEL` point to existing files. The adapter is local-only and reports the `auto` locale. Platform detection alone cannot prove that a model understands a locale or that recognition quality is suitable.
 
-The local Node service accepts a meeting and recording ID, resolves the audio path from its own database, and invokes whisper.cpp without a shell. The adapter uses a temporary output directory, applies a configurable timeout, and returns timestamped segments. If either CLI or model file is absent, capabilities report `engine_or_model_missing`. Flowmeet does not bundle whisper.cpp or model weights.
+The local Node service accepts a meeting and recording ID, resolves the audio path from its own database, and invokes whisper.cpp without a shell. The adapter uses a temporary output directory, applies a configurable timeout, and returns timestamped segments. If either CLI or model file is absent, capabilities report `engine_or_model_missing`. For this optional `whisper-cli` route, Flowmeet does not bundle the CLI or model weights; the companion package separately bundles the persistent helper and offers its model as an explicit first-run download.
 
 Build or install whisper.cpp separately for the host architecture. `FLOWMEET_WHISPER_BACKEND` accepts `auto`, `cpu`, or `metal`. `auto` (the default) leaves backend selection to the installed whisper.cpp build. `cpu` adds `-ng`. `metal` leaves GPU inference enabled. On Intel macOS, both `auto` and `metal` child processes get `GGML_METAL_SHARED_BUFFERS_ENABLE=1` by default; an explicit environment value is preserved. In `auto` mode, a known whisper.cpp GPU model-initialization abort triggers one local CPU retry with the same recording and prompt. The transcription API returns the completed backend, and the UI reports when CPU fallback was used. Explicit `cpu` and `metal` preferences do not change backend. No Apple Neural Engine acceleration is claimed. Performance and model compatibility must be measured on each architecture.
 
 ## Current limits
 
-One exploratory run on a 2017 Intel MacBookPro14,3 used 12 short CC0 Taiwan Mandarin clips. CPU took 23.75 seconds total and Metal took 39.09 seconds total; each clip launched a fresh CLI process. This is not a long-meeting benchmark or an energy measurement. The Metal result applies to one Intel Radeon Pro 560. See [the Intel benchmark report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
+Historical one-pass experiment: a 2017 Intel MacBookPro14,3 processed 12 short CC0 Taiwan Mandarin clips in 23.75 seconds on CPU and 39.09 seconds on Metal, with a fresh CLI process per clip. Keep this separate from the current five-repetition persistent-helper benchmark below; the measurements use different runs and should not be compared as if they were one test. See [the original report](speech-benchmark-intel-mbp14-3.md) and [raw results](speech-benchmark-intel-results.json).
 
 The latest current-source run on a physical Intel MacBookPro14,3 used 12 CC0 zh-TW read-speech clips. Five CPU and five Metal repetitions each completed 60/60 clips with resource data. Both backends had median CER 41.98%. CPU median corpus wall time was 25.90 s and helper CPU time 98.13 s; Metal took 55.65 s, helper CPU time 116.70 s, and GPU command-buffer time 14.24 s. See the [2026-12-26 physical Intel report](speech-benchmark-intel-physical-2026-12-26.md) and [raw results](speech-benchmark-intel-physical-2026-12-26.json). This is one physical Intel device and a short, single-language corpus; it does not establish meeting quality or Apple Silicon behavior.
 
@@ -30,7 +32,7 @@ Project vocabulary is passed to whisper.cpp as a bounded soft prompt. Whisper do
 - Keep any helper on loopback, validate Host and Origin, require a fresh one-time launch token exchanged for a per-launch browser session, cap request size and support cancellation.
 - Preserve recording chunks and exports if transcription fails.
 
-The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Live capture continues to use the existing browser path.
+The local API only accepts IDs for recordings owned by the requested meeting. It does not accept arbitrary filesystem paths. Pages live capture uses the browser provider. In the local companion, live capture uses the persistent whisper.cpp helper when the verified helper and model are available; otherwise it uses the browser provider.
 
 ## Persistent live helper build
 

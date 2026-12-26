@@ -8,7 +8,9 @@ GitHub Pages：<https://takowblu.github.io/flowmeet/current.html>
 
 `node scripts/deploy_pages.js` 會將 `public/` 發布到此 repo 的 `gh-pages` 根目錄。部署設定讀取未提交的 `.env`；`GIT_REPO_URL` 和 `PAGES_REPOSITORY` 都指向 `takowblu/flowmeet`，`PAGES_PATH=/`。舊 repo 不再作為預設發布目標。
 
-GitHub Actions 尚未啟用：目前 PAT 缺少 GitHub 要求的 `workflow` scope。發布腳本可在本機執行，憑證不會提交到 repo。
+Pages 的自動部署 workflow 尚未啟用；目前透過本機發布腳本部署。Repository CI 和手動 macOS release workflow 會使用 GitHub Actions。發布憑證不會提交到 repo。
+
+目前 Pages、Mac 本機 helper、Apple SpeechAnalyzer 與簽署安裝包的實際狀態，請看[開發與部署現況](docs/DEVELOPMENT_STATUS.md)。Pages 是瀏覽器版，首次使用會下載瀏覽器 Whisper 模型；它不會呼叫 Mac helper，也不提供跨裝置資料同步。
 ## 本機執行
 
 需要 Node.js 22.5 或更新版本。執行 `node server.js`，再開啟 <http://127.0.0.1:4173>。本機 SQLite 和錄音放在 `data/`，不會提交到 Git。
@@ -27,11 +29,11 @@ FLOWMEET_WHISPER_CLI=/absolute/path/to/whisper-cli FLOWMEET_WHISPER_MODEL=/absol
 - `cpu` disables GPU inference with whisper.cpp's `-ng` option.
 - `metal` leaves GPU inference enabled. On Intel macOS, Flowmeet enables Metal shared buffers for the child process because the tested Radeon Pro 560 failed with private buffers.
 
-In a one-pass 12-clip short-speech sample on a 2017 Intel Mac, CPU used 23.75 seconds total and Metal used 39.09 seconds. Each clip started a fresh CLI process, so model startup was included. This is not a long-meeting or energy measurement and does not justify changing the default backend. Apple Silicon remains untested.
+The current five-repetition physical Intel CPU/Metal smoke results and their limits are recorded in [the benchmark report](docs/speech-benchmark-intel-physical-2026-12-26.md). They cover short single-language read speech, not bilingual meetings. Physical Apple Silicon remains untested; hosted arm64 CI is not a substitute.
 
 Keep both files on the Mac. The server checks both paths at startup and only transcribes recordings already stored under its own data directory.
 
-The native CLI and model are not bundled or downloaded by Flowmeet. If either setting is missing, the native action is hidden and Web Whisper remains available. Native transcription is still local and does not fall back to a cloud service. Performance and accuracy depend on the selected model and Mac. No Apple Silicon acceleration or accuracy improvement is claimed until measured on hardware.
+The optional CLI and its model are local Whisper components, not Apple's SpeechAnalyzer. If either setting is missing, the native action is hidden and Web Whisper remains available. Native transcription is local and does not fall back to a cloud service. Apple SpeechAnalyzer has no integrated provider yet; see [the current status](docs/DEVELOPMENT_STATUS.md).
 
 ### Optional native live transcription
 
