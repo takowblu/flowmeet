@@ -101,6 +101,71 @@ test('native live session endpoints bind local Host, Origin and startup token', 
   assert.equal((await missingModel.json()).error.code, 'engine_unavailable');
 });
 
+test('local app rejects unexpected Host and cross-origin mutation requests', async () => {
+  const target = new URL(baseUrl);
+  const wrongHost = await new Promise((resolve, reject) => {
+    const request = http.get({ hostname: target.hostname, port: Number(target.port), path: '/api/bootstrap', headers: { host: 'example.test' } }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
+    });
+    request.on('error', reject);
+  });
+  assert.equal(wrongHost.status, 403);
+  assert.equal(wrongHost.body.error.code, 'invalid_local_host');
+
+  const wrongOrigin = await fetch(`${baseUrl}/api/projects`, {
+    method: 'POST',
+    headers: { origin: 'http://example.test', 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Cross origin project' }),
+  });
+  assert.equal(wrongOrigin.status, 403);
+  assert.equal((await wrongOrigin.json()).error.code, 'invalid_local_origin');
+});
+
+test('legacy meeting audio URL serves its stored audio file', async () => {
+  const audioDir = path.join(dataDir, 'audio');
+  fs.mkdirSync(audioDir, { recursive: true });
+  fs.writeFileSync(path.join(audioDir, 'legacy-meeting.webm'), Buffer.from('legacy meeting recording'));
+  const db = new DatabaseSync(path.join(dataDir, 'app.sqlite'));
+  db.prepare('UPDATE meetings SET audio_path=?,audio_type=?,audio_bytes=? WHERE id=?')
+    .run(path.join('audio', 'legacy-meeting.webm'), 'audio/webm', 24, 'meet_weekly');
+  db.close();
+
+  const response = await fetch(`${baseUrl}/api/meetings/meet_weekly/audio`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from('legacy meeting recording'));
+});
+
+test('completed meetings cannot be reopened, finished again, or have transcripts edited', async () => {
+  const { projects } = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+  const created = await fetch(`${baseUrl}/api/meetings`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ projectId: projects[0].id, title: 'Completed meeting guard test' }),
+  });
+  const { meeting } = await created.json();
+  const createdSegment = await fetch(`${baseUrl}/api/meetings/${meeting.id}/segments`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Transcript before completion' }),
+  });
+  const { segment } = await createdSegment.json();
+  const complete = await fetch(`${baseUrl}/api/meetings/${meeting.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'completed' }),
+  });
+  assert.equal(complete.status, 200);
+
+  const reopen = await fetch(`${baseUrl}/api/meetings/${meeting.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: 'review' }),
+  });
+  assert.equal(reopen.status, 409);
+  const finish = await fetch(`${baseUrl}/api/meetings/${meeting.id}/finish`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(finish.status, 409);
+  const edit = await fetch(`${baseUrl}/api/segments/${segment.id}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'unexpected edit' }),
+  });
+  assert.equal(edit.status, 409);
+});
+
 test('preserves transcript text revisions when a segment is corrected', async () => {
   const create = await fetch(`${baseUrl}/api/meetings/meet_weekly/segments`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
