@@ -408,6 +408,24 @@
       return { audio:mono, durationMs:decoded.duration*1000 };
     } finally { await context.close(); }
   }
+  function rerunWavBase64(audio) {
+    const wav=new Uint8Array(44+audio.length*2),view=new DataView(wav.buffer),write=(offset,value)=>{for(let i=0;i<value.length;i++)wav[offset+i]=value.charCodeAt(i);};
+    write(0,'RIFF');view.setUint32(4,wav.length-8,true);write(8,'WAVE');write(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,16000,true);view.setUint32(28,32000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);write(36,'data');view.setUint32(40,audio.length*2,true);
+    for(let i=0;i<audio.length;i++)view.setInt16(44+i*2,Math.max(-32768,Math.min(32767,Math.round(audio[i]*32767))),true);
+    let binary='';const block=0x8000;for(let start=0;start<wav.length;start+=block)binary+=String.fromCharCode(...wav.subarray(start,Math.min(start+block,wav.length)));
+    return btoa(binary);
+  }
+  async function rerunSelectedSegmentNative(meetingId,recording,segment) {
+    const token=sessionStorage.getItem('flowmeet.localSessionToken')||'';
+    const response=await fetch(recording.url,{headers:token?{authorization:`Bearer ${token}`}:{}});
+    if(!response.ok)throw new Error('無法讀取來源錄音檔。');
+    const decoded=await decodeRecording(await response.blob());
+    const rerunWindow=window.FlowmeetTranscriptionRerunWindow?.calculateRerunWindow({recording,segment,segments:state.meeting?.segments||[],audioDurationMs:decoded.durationMs,sampleRate:16000});
+    if(!rerunWindow)throw new Error('單段重辨識功能尚未載入。');
+    const cropped=window.FlowmeetTranscriptionRerunWindow.sliceRerunAudio(decoded.audio,rerunWindow);
+    const result=await api(`/api/meetings/${meetingId}/recordings/${encodeURIComponent(recording.id)}/segments/${encodeURIComponent(segment.id)}/rerun-native`,{method:'POST',body:json({cropStartMs:rerunWindow.startMs,audioWavBase64:rerunWavBase64(cropped),language:'zh',terms:window.FlowmeetTranscriptionTerms?.readTerms(localStorage,state.meeting?.projectId)||[]})});
+    return result;
+  }
   const TRANSCRIPTION_CHUNK_SECONDS = 180;
   const TRANSCRIPTION_OVERLAP_SECONDS = 5;
   async function readRecordingDurationMs(item) {
@@ -447,6 +465,17 @@
     const candidateSegments=[];
     state.transcriptionBusy=true;state.transcriptionMessage=selectedSegment?'正在重新辨識所選片段…':rerunAsCandidate?'正在重新辨識錄音並建立候選…':'準備本機辨識…';renderMeeting(state.route);
     if(!state.transcriptionBusy||state.meeting?.id!==meetingId)return;
+    let nativeRerunError='';
+    if(selectedSegment&&state.nativeWhisperAvailable&&!pagesMode){
+      try{
+        state.transcriptionMessage='使用原生 Whisper 重新辨識所選片段…';renderMeeting(state.route);
+        const result=await rerunSelectedSegmentNative(meetingId,recordings[0],selectedSegment);
+        if(state.meeting?.id!==meetingId)return;
+        state.meeting.transcriptionCandidates=[...(state.meeting.transcriptionCandidates||[]),result.candidate];
+        state.transcriptionBusy=false;state.transcriptionMessage='';state.data=null;await render();
+        toast(result.backend==='cpu-fallback'?'原生 GPU 初始化失敗；已改用本機 CPU 建立候選。原逐字稿保留。':'已用原生 Whisper 保存所選片段候選；原逐字稿與錄音未變更。');return;
+      }catch(error){nativeRerunError=error.message||'原生辨識失敗';}
+    }
     state.transcriptionMessage='準備本機語音模型…';renderMeeting(state.route);
     let worker;
     try { worker=new Worker('./transcription-worker.js?v=20261219-large3',{type:'module'}); } catch(error) { state.transcriptionBusy=false;state.transcriptionMessage='';toast(`無法啟動本機辨識：${error.message||'瀏覽器不支援背景工作程序。'}`,true);await render();return; }
@@ -474,7 +503,7 @@
           state.decodedTranscriptionAudio=null;
           if(message.index+1<recordings.length){processRecording(message.index+1);return;}
           if(rerunAsCandidate){if(!candidateSegments.length)throw new Error('這段錄音沒有產生可供比對的候選文字；原逐字稿和錄音都未變更。');const result=await api(`/api/meetings/${meetingId}/transcription-candidates`,{method:'POST',body:json({recordingId:recording.id,sourceSegmentId:selectedSegment?.id,segments:candidateSegments})});state.meeting.transcriptionCandidates=[...(state.meeting.transcriptionCandidates||[]),result.candidate];}
-          state.transcriptionBusy=false;state.transcriptionWorker=null;worker.terminate();state.transcriptionMessage='';await render();if(rerunAsCandidate)toast(selectedSegment?'已保存所選片段的重辨識候選；原逐字稿與錄音未變更。請比對後再決定是否採用。':'已保存重辨識候選；原逐字稿與錄音未被覆蓋。請展開候選逐段比對，再手動編輯要採用的文字。');else if(!markerSaved)toast('瀏覽器未允許保存辨識完成標記；若重試，已保存的同段文字會略過，無語音結果的錄音則可能再次辨識。',true);if(traditionalizationFailed)toast('逐字稿已保存，但繁體轉換未能載入；請校對文字，確認後可直接編輯。',true);else if(!rerunAsCandidate&&!state.meeting.segments.some((s)=>s.recordingId===recording.id&&s.transcriptionSource==='local-whisper'))toast('這段錄音沒有足夠清楚的人聲；請確認麥克風收音，或手動補登逐字稿。',true);
+          state.transcriptionBusy=false;state.transcriptionWorker=null;worker.terminate();state.transcriptionMessage='';await render();if(rerunAsCandidate)toast(`${selectedSegment&&nativeRerunError?`原生 Whisper 未完成（${nativeRerunError}），已改用本機 Web Whisper。`:''}${selectedSegment?'已保存所選片段的重辨識候選；原逐字稿與錄音未變更。請比對後再決定是否採用。':'已保存重辨識候選；原逐字稿與錄音未被覆蓋。請展開候選逐段比對，再手動編輯要採用的文字。'}`,Boolean(selectedSegment&&nativeRerunError));else if(!markerSaved)toast('瀏覽器未允許保存辨識完成標記；若重試，已保存的同段文字會略過，無語音結果的錄音則可能再次辨識。',true);if(traditionalizationFailed)toast('逐字稿已保存，但繁體轉換未能載入；請校對文字，確認後可直接編輯。',true);else if(!rerunAsCandidate&&!state.meeting.segments.some((s)=>s.recordingId===recording.id&&s.transcriptionSource==='local-whisper'))toast('這段錄音沒有足夠清楚的人聲；請確認麥克風收音，或手動補登逐字稿。',true);
         } catch(error){state.transcriptionBusy=false;state.transcriptionWorker=null;state.decodedTranscriptionAudio=null;worker.terminate();toast(`逐字稿保存失敗：${error.message}`,true);await render();}
       }
     };

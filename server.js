@@ -1,5 +1,6 @@
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { finished } = require('node:stream/promises');
 const { createWriteStream } = require('node:fs');
@@ -665,6 +666,53 @@ async function handle(req, res) {
     }
     db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
     return success(res, { segments, backend: output.backend });
+  }
+  match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/recordings\/([^/]+)\/segments\/([^/]+)\/rerun-native$/);
+  if (method === 'POST' && match) {
+    const meetingId = decodeURIComponent(match[1]), recordingId = decodeURIComponent(match[2]), sourceSegmentId = decodeURIComponent(match[3]);
+    meetingById(meetingId);
+    const recording = db.prepare('SELECT * FROM meeting_recordings WHERE id=? AND meeting_id=?').get(recordingId, meetingId);
+    if (!recording) fail(404, 'Saved recording is unavailable for this meeting.', 'not_found');
+    const sourceSegment = db.prepare('SELECT timestamp_ms,recording_id FROM transcript_segments WHERE id=? AND meeting_id=?').get(sourceSegmentId, meetingId);
+    if (!sourceSegment || sourceSegment.recording_id !== recordingId) fail(400, 'Selected source segment does not belong to this recording.', 'invalid_candidate_source');
+    if (!whisperNative.capabilities().available) fail(503, 'Optional native Whisper CLI and model are not configured.', 'engine_unavailable');
+    const body = await readJSON(req, 2 * 1024 * 1024);
+    if (typeof body.audioWavBase64 !== 'string' || body.audioWavBase64.length > 1_400_000) fail(400, 'A bounded WAV crop is required.', 'invalid_rerun_audio');
+    const audio = Buffer.from(body.audioWavBase64, 'base64');
+    if (audio.toString('base64') !== body.audioWavBase64 || audio.length < 44 || audio.toString('ascii', 0, 4) !== 'RIFF' || audio.toString('ascii', 8, 12) !== 'WAVE'
+      || audio.toString('ascii', 12, 16) !== 'fmt ' || audio.readUInt32LE(16) !== 16 || audio.readUInt16LE(20) !== 1
+      || audio.readUInt16LE(22) !== 1 || audio.readUInt32LE(24) !== 16000 || audio.readUInt16LE(34) !== 16
+      || audio.toString('ascii', 36, 40) !== 'data' || audio.readUInt32LE(40) !== audio.length - 44) {
+      fail(400, 'Rerun audio must be a mono 16 kHz PCM WAV crop.', 'invalid_rerun_audio');
+    }
+    const cropDurationMs = audio.readUInt32LE(40) / 32, cropStartMs = Number(body.cropStartMs);
+    const recordingOffsetMs = Number(recording.offset_ms) || 0, targetMs = Number(sourceSegment.timestamp_ms) - recordingOffsetMs;
+    const recordingDurationMs = Number(recording.duration_ms) || 0;
+    if (!Number.isFinite(cropStartMs) || !Number.isInteger(cropStartMs) || cropStartMs < 0 || cropDurationMs <= 0 || cropDurationMs > 30_000
+      || cropStartMs > targetMs || cropStartMs + cropDurationMs <= targetMs
+      || cropStartMs + cropDurationMs > recordingDurationMs + 100) {
+      fail(400, 'Rerun crop must cover the selected segment and stay within the 30-second recording window.', 'invalid_rerun_window');
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'flowmeet-rerun-'));
+    const cropPath = path.join(tempDir, 'segment.wav');
+    try {
+      fs.writeFileSync(cropPath, audio, { flag: 'wx' });
+      const language = body.language === 'zh' || body.language === 'en' ? body.language : 'auto';
+      let output;
+      try { output = await whisperNative.transcribeFile(cropPath, { language, prompt: Array.isArray(body.terms) ? body.terms.slice(0, 100) : [] }); }
+      catch (error) { fail(error.code === 'engine_unavailable' ? 503 : 502, error.message, error.code || 'engine_failed'); }
+      const segments = output.segments.map(item => ({
+        timestampMs: validTimestamp(recordingOffsetMs + cropStartMs + item.timestampMs),
+        speaker: '未標記',
+        text: requireText(item.text, 'Candidate transcript text', 20000),
+      })).filter(item => item.timestampMs >= recordingOffsetMs + cropStartMs && item.timestampMs <= recordingOffsetMs + cropStartMs + cropDurationMs);
+      if (!segments.length) fail(502, 'Native Whisper returned no candidate text within the selected crop.', 'empty_candidate');
+      const candidateId = id(), createdAt = now();
+      db.prepare('INSERT INTO transcript_candidates (id,meeting_id,recording_id,source_segment_id,segments_json,created_at) VALUES (?,?,?,?,?,?)')
+        .run(candidateId, meetingId, recordingId, sourceSegmentId, JSON.stringify(segments), createdAt);
+      db.prepare('UPDATE meetings SET updated_at=? WHERE id=?').run(createdAt, meetingId);
+      return success(res, { candidate: mapTranscriptCandidate(db.prepare('SELECT * FROM transcript_candidates WHERE id=?').get(candidateId)), backend: output.backend }, 201);
+    } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
   }
   match = routeMatch(url, /^\/api\/meetings\/([^/]+)\/transcription-candidates$/);
   if (method === 'POST' && match) {
